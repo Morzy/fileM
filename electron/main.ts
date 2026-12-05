@@ -1,11 +1,13 @@
 import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
 import path from 'path'
 import * as db from './db'
-import * as configStore from './config-store'
 import { scanDirectory, type CancelToken } from './scanner'
+import { getDatabasePath } from './storage-path'
 
 let mainWindow: BrowserWindow | null = null
 let cancelToken: CancelToken = { cancelled: false }
+let activeScan: Promise<unknown> | null = null
+let quitting = false
 
 const isDev = process.env['NODE_ENV'] === 'development'
 
@@ -31,14 +33,15 @@ function createWindow(): void {
 }
 
 app.whenReady().then(async () => {
-  const savedConfig = configStore.getDbConfig()
-  if (savedConfig) {
-    try {
-      await db.createPool(savedConfig)
-      await db.ensureSchema()
-    } catch {
-      // Silently ignore startup connection failure
-    }
+  try {
+    await db.initialize(getDatabasePath({
+      packaged: app.isPackaged,
+      executablePath: process.execPath,
+      appPath: app.getAppPath(),
+      portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR
+    }))
+  } catch {
+    // The storage page and search/scan handlers expose the initialization error.
   }
 
   createWindow()
@@ -52,44 +55,51 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-// DB handlers
-ipcMain.handle('db:test-connection', async (_, config: configStore.DbConfig) => {
-  await db.createPool(config)
-  const result = await db.testConnection()
-  await db.ensureSchema()
-  return result
+app.on('before-quit', event => {
+  if (quitting) return
+  event.preventDefault()
+  quitting = true
+  cancelToken.cancelled = true
+  void (async () => {
+    try {
+      await activeScan?.catch(() => {})
+      await db.close()
+    } finally {
+      app.quit()
+    }
+  })().catch(error => console.error('关闭本地存储失败', error))
 })
 
-ipcMain.handle('db:save-config', async (_, config: configStore.DbConfig) => {
-  configStore.saveDbConfig(config)
-})
-
-ipcMain.handle('db:get-config', () => configStore.getDbConfig())
-
-ipcMain.handle('db:status', async () => {
-  if (!db.isConnected()) return { connected: false }
-  try {
-    const r = await db.testConnection()
-    return { connected: true, latencyMs: r.latencyMs }
-  } catch {
-    return { connected: false }
-  }
+ipcMain.handle('storage:info', () => db.getStorageInfo())
+ipcMain.handle('storage:open-directory', async () => {
+  const info = await db.getStorageInfo()
+  const error = await shell.openPath(path.dirname(info.dbPath))
+  if (error) throw new Error(error)
 })
 
 // Scan handlers
 ipcMain.handle('scan:start', async (event, { root, type }: { root: string; type: string }) => {
-  if (!db.isConnected()) return { ok: false, error: '数据库未连接，请先在设置页面配置数据库' }
+  if (quitting || activeScan) return { ok: false, error: '已有扫描正在进行，请等待扫描结束' }
+  const info = await db.getStorageInfo()
+  if (!info.ready) return { ok: false, error: info.error }
+  if (quitting || activeScan) return { ok: false, error: '已有扫描正在进行，请等待扫描结束' }
   cancelToken = { cancelled: false }
   try {
-    const result = await scanDirectory(
-      root,
-      (progress) => event.sender.send('scan:progress', progress),
+    const scan = scanDirectory(
+      path.resolve(root),
+      (progress) => {
+        if (!event.sender.isDestroyed()) event.sender.send('scan:progress', progress)
+      },
       cancelToken,
       type
     )
+    activeScan = scan
+    const result = await scan
     return { ok: true, ...result }
   } catch (err: unknown) {
     return { ok: false, error: (err as Error).message }
+  } finally {
+    activeScan = null
   }
 })
 
@@ -98,7 +108,8 @@ ipcMain.on('scan:cancel', () => {
 })
 
 ipcMain.handle('scan:delete-root', async (_, root: string) => {
-  const count = await db.deleteByRoot(root)
+  if (activeScan) throw new Error('请等待扫描结束后再清除记录')
+  const count = await db.deleteByRoot(path.resolve(root))
   return { deletedCount: count }
 })
 
@@ -106,7 +117,6 @@ ipcMain.handle('scan:delete-root', async (_, root: string) => {
 ipcMain.handle(
   'search:query',
   async (_, { term, limit, offset, type }: { term: string; limit: number; offset: number; type?: string }) => {
-    if (!db.isConnected()) return { rows: [], total: 0, error: 'No database connection' }
     if (!term.trim()) {
       const rows = await db.getRecentFiles(20, type)
       return { rows, total: rows.length }

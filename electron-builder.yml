@@ -6,11 +6,19 @@ win:
   target:
     - target: nsis
     - target: portable
-  icon: build/icon.ico
+asarUnpack:
+  - out/main/db-worker.js
+  - node_modules/better-sqlite3/**/*
+  - node_modules/bindings/**/*
+  - node_modules/file-uri-to-path/**/*
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
+  perMachine: false
+  selectPerMachineByDefault: false
+  deleteAppDataOnUninstall: false
+  include: build/installer.nsh
 files:
   - out/**/*
   - package.json

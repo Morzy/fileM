@@ -28,6 +28,7 @@ export async function scanDirectory(
   type: string = 'game'
 ): Promise<ScanResult> {
   let count = 0
+  let savedCount = 0
   const skippedPaths: string[] = []
   const buffer: FileRow[] = []
 
@@ -67,8 +68,9 @@ export async function scanDirectory(
           onProgress({ count, currentPath: fullPath, skipped: [...skippedPaths] })
         }
 
-        if (buffer.length >= BATCH_SIZE) {
+        if (buffer.length >= BATCH_SIZE && !cancelToken.cancelled) {
           await batchUpsertFiles([...buffer])
+          savedCount += buffer.length
           buffer.length = 0
         }
       }
@@ -79,7 +81,8 @@ export async function scanDirectory(
 
   if (buffer.length > 0 && !cancelToken.cancelled) {
     await batchUpsertFiles([...buffer])
+    savedCount += buffer.length
   }
 
-  return { totalFiles: count, skippedPaths, cancelled: cancelToken.cancelled }
+  return { totalFiles: savedCount, skippedPaths, cancelled: cancelToken.cancelled }
 }

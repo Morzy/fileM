@@ -17,22 +17,32 @@ export default function ScanPage() {
   const [progress, setProgress] = useState<ScanProgress | null>(null)
   const [logs, setLogs] = useState<ScanLog[]>([])
   const [confirmClear, setConfirmClear] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
 
   const handleBrowse = async () => {
-    const folder = await window.electronAPI.selectFolder()
-    if (folder) setRoot(folder)
+    try {
+      const folder = await window.electronAPI.selectFolder()
+      if (folder) setRoot(folder)
+    } catch (error) {
+      setError((error as Error).message)
+    }
   }
 
   const handleScan = async () => {
     if (!root || scanning) return
     setScanning(true)
+    setError(null)
     setProgress({ count: 0, currentPath: '正在初始化...', skipped: [] })
 
     cleanupRef.current = window.electronAPI.onProgress(p => setProgress(p))
 
     try {
       const result = await window.electronAPI.startScan(root, type)
+      if (!result.ok) {
+        setError(result.error || '扫描失败')
+        return
+      }
       setLogs(prev => [
         {
           timestamp: new Date().toLocaleString('zh-CN'),
@@ -44,6 +54,8 @@ export default function ScanPage() {
         },
         ...prev
       ])
+    } catch (error) {
+      setError((error as Error).message)
     } finally {
       cleanupRef.current?.()
       cleanupRef.current = null
@@ -64,8 +76,13 @@ export default function ScanPage() {
       return
     }
     setConfirmClear(false)
-    const r = await window.electronAPI.deleteRoot(root)
-    alert(`已清除 ${r.deletedCount} 条记录`)
+    try {
+      const r = await window.electronAPI.deleteRoot(root)
+      setError(null)
+      alert(`已清除 ${r.deletedCount} 条记录`)
+    } catch (error) {
+      setError((error as Error).message)
+    }
   }
 
   useEffect(() => () => { cleanupRef.current?.() }, [])
@@ -74,8 +91,13 @@ export default function ScanPage() {
     <div className="h-full flex flex-col p-6 gap-5">
       <div>
         <h2 className="text-xl font-semibold text-gray-900 mb-1">扫描文件夹</h2>
-        <p className="text-sm text-gray-500">将指定文件夹下所有文件的路径信息写入数据库</p>
+        <p className="text-sm text-gray-500">将指定文件夹下所有文件的路径信息保存到本地索引</p>
       </div>
+      {error && (
+        <div role="alert" className="bg-red-50 border border-red-200 rounded-lg p-4 text-sm text-red-700 break-all">
+          {error}
+        </div>
+      )}
 
       {/* Controls */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-5 space-y-4">

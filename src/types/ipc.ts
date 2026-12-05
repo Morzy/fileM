@@ -1,10 +1,5 @@
-export interface DbConfig {
-  host: string
-  port: number
-  database: string
-  user: string
-  password: string
-}
+import type { SearchResult, StorageInfo } from '../../electron/storage-types'
+export type { SearchResult, StorageInfo } from '../../electron/storage-types'
 
 export interface ScanProgress {
   count: number
@@ -20,25 +15,9 @@ export interface ScanResult {
   error?: string
 }
 
-export interface SearchResult {
-  id: number
-  filePath: string
-  parentDir: string
-  fileName: string
-  scannedAt: string
-  type: string
-}
-
-export interface DbStatus {
-  connected: boolean
-  latencyMs?: number
-}
-
 export interface ElectronAPI {
-  testConnection: (config: DbConfig) => Promise<{ latencyMs: number }>
-  saveConfig: (config: DbConfig) => Promise<void>
-  getConfig: () => Promise<DbConfig | null>
-  getDbStatus: () => Promise<DbStatus>
+  getStorageInfo: () => Promise<StorageInfo>
+  openDataDirectory: () => Promise<void>
   startScan: (root: string, type: string) => Promise<ScanResult>
   cancelScan: () => void
   deleteRoot: (root: string) => Promise<{ deletedCount: number }>

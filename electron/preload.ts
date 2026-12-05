@@ -1,11 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 contextBridge.exposeInMainWorld('electronAPI', {
-  // DB
-  testConnection: (config: unknown) => ipcRenderer.invoke('db:test-connection', config),
-  saveConfig: (config: unknown) => ipcRenderer.invoke('db:save-config', config),
-  getConfig: () => ipcRenderer.invoke('db:get-config'),
-  getDbStatus: () => ipcRenderer.invoke('db:status'),
+  getStorageInfo: () => ipcRenderer.invoke('storage:info'),
+  openDataDirectory: () => ipcRenderer.invoke('storage:open-directory'),
 
   // Scan
   startScan: (root: string, type: string) => ipcRenderer.invoke('scan:start', { root, type }),

@@ -31,36 +31,40 @@ export default function SearchPage() {
   const [sorting, setSorting] = useState<SortingState>([])
   const [copied, setCopied] = useState<number | null>(null)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const requestIdRef = useRef(0)
 
   const doSearch = useCallback(async (q: string, off: number, append: boolean, t: string) => {
+    const requestId = ++requestIdRef.current
     setLoading(true)
     setDbError(null)
     try {
       const r = await window.electronAPI.search(q, PAGE_SIZE, off, t)
-      if ('error' in r && r.error) {
-        setDbError(r.error as string)
-        if (!append) setRows([])
-        return
-      }
+      if (requestId !== requestIdRef.current) return
       setTotal(r.total)
       setRows(prev => append ? [...prev, ...r.rows] : r.rows)
       setOffset(off + r.rows.length)
     } catch (err: unknown) {
+      if (requestId !== requestIdRef.current) return
       setDbError((err as Error).message)
       if (!append) setRows([])
+      setTotal(0)
     } finally {
-      setLoading(false)
+      if (requestId === requestIdRef.current) setLoading(false)
     }
   }, [])
 
   // Debounced search on term or type change
   useEffect(() => {
+    ++requestIdRef.current
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => {
       setOffset(0)
       doSearch(term, 0, false, type)
     }, DEBOUNCE_MS)
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current) }
+    return () => {
+      ++requestIdRef.current
+      if (debounceRef.current) clearTimeout(debounceRef.current)
+    }
   }, [term, type, doSearch])
 
   const handleLoadMore = () => doSearch(term, offset, true, type)
@@ -189,8 +193,9 @@ export default function SearchPage() {
         {dbError ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-400">
             <p className="text-4xl mb-3">🔌</p>
-            <p className="text-sm text-red-500 mb-1">数据库未连接</p>
-            <p className="text-xs text-gray-400">请先在设置页面配置并保存数据库连接</p>
+            <p className="text-sm text-red-500 mb-1">无法读取本地索引</p>
+            <p className="text-xs text-gray-500 max-w-xl px-6 break-all">{dbError}</p>
+            <p className="text-xs text-gray-400 mt-2">请在“本地数据”页面查看存储状态</p>
           </div>
         ) : rows.length === 0 && !loading ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-400">
@@ -248,7 +253,7 @@ export default function SearchPage() {
       </div>
 
       {/* Load more */}
-      {rows.length < total && (
+      {!dbError && rows.length < total && (
         <div className="px-6 py-3 border-t border-gray-200 bg-white flex items-center justify-between">
           <span className="text-xs text-gray-500">
             显示 {rows.length.toLocaleString()} / {total.toLocaleString()} 条

@@ -1,5 +1,6 @@
 import { useState, useEffect, type ReactNode } from 'react'
 import type { Page } from '../App'
+import type { StorageInfo } from '../types/ipc'
 
 interface LayoutProps {
   currentPage: Page
@@ -8,22 +9,27 @@ interface LayoutProps {
 }
 
 export default function Layout({ currentPage, onNavigate, children }: LayoutProps) {
-  const [status, setStatus] = useState<{ connected: boolean; latencyMs?: number }>({ connected: false })
+  const [status, setStatus] = useState<StorageInfo | null>(null)
 
   useEffect(() => {
+    let mounted = true
     const check = async () => {
-      const s = await window.electronAPI.getDbStatus()
-      setStatus(s)
+      try {
+        const s = await window.electronAPI.getStorageInfo()
+        if (mounted) setStatus(s)
+      } catch (error) {
+        if (mounted) setStatus({ ready: false, dbPath: '', totalRecords: 0, error: (error as Error).message })
+      }
     }
     check()
     const id = setInterval(check, 30000)
-    return () => clearInterval(id)
-  }, [])
+    return () => { mounted = false; clearInterval(id) }
+  }, [currentPage])
 
   const navItems: { id: Page; label: string; icon: string }[] = [
     { id: 'search', label: '搜索文件', icon: '🔍' },
     { id: 'scan',   label: '扫描文件夹', icon: '📁' },
-    { id: 'settings', label: '数据库设置', icon: '⚙️' }
+    { id: 'settings', label: '本地数据', icon: '⚙️' }
   ]
 
   return (
@@ -54,20 +60,18 @@ export default function Layout({ currentPage, onNavigate, children }: LayoutProp
           ))}
         </nav>
 
-        {/* DB Status */}
+        {/* Local storage status */}
         <button
           onClick={() => onNavigate('settings')}
           className="px-5 py-4 border-t border-gray-800 flex items-center gap-2.5 hover:bg-gray-800 transition-colors w-full text-left"
         >
           <div
             className={`w-2.5 h-2.5 rounded-full flex-shrink-0 ${
-              status.connected ? 'bg-green-400' : 'bg-red-500'
+              status?.ready ? 'bg-green-400' : 'bg-red-500'
             }`}
           />
           <span className="text-xs text-gray-500 truncate">
-            {status.connected
-              ? `数据库已连接 ${status.latencyMs}ms`
-              : '数据库未连接'}
+            {status?.ready ? '本地存储已就绪' : status ? '本地存储不可用' : '正在检查本地存储'}
           </span>
         </button>
       </aside>

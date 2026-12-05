@@ -1,8 +1,8 @@
 "use strict";
 const electron = require("electron");
-const path = require("path");
-const pg = require("pg");
-const Store = require("electron-store");
+const path$1 = require("path");
+const node_worker_threads = require("node:worker_threads");
+const path = require("node:path");
 const fs = require("fs");
 function _interopNamespaceDefault(e) {
   const n = Object.create(null, { [Symbol.toStringTag]: { value: "Module" } });
@@ -20,153 +20,111 @@ function _interopNamespaceDefault(e) {
   n.default = e;
   return Object.freeze(n);
 }
-const path__namespace = /* @__PURE__ */ _interopNamespaceDefault(path);
+const path__namespace = /* @__PURE__ */ _interopNamespaceDefault(path$1);
 const fs__namespace = /* @__PURE__ */ _interopNamespaceDefault(fs);
-let pool = null;
-async function createPool(config) {
-  if (pool) {
-    await pool.end().catch(() => {
+function getWorkerPath(directory) {
+  return path.join(directory, "db-worker.js").replace(
+    path.sep + "app.asar" + path.sep,
+    path.sep + "app.asar.unpacked" + path.sep
+  );
+}
+function getDatabasePath(options) {
+  const directory = options.packaged ? options.portableDirectory || path.dirname(options.executablePath) : options.appPath;
+  return path.join(directory, "data", "files.sqlite");
+}
+let worker = null;
+let ready = false;
+let dbPath = "";
+let lastError = "本地存储尚未初始化";
+let nextId = 1;
+const pending = /* @__PURE__ */ new Map();
+function fail(error) {
+  ready = false;
+  lastError = error.message;
+  for (const request2 of pending.values()) request2.reject(error);
+  pending.clear();
+}
+async function initialize(filePath) {
+  if (worker) throw new Error("本地存储已初始化");
+  dbPath = filePath;
+  const initialized = new Promise((resolve, reject) => {
+    pending.set(0, { resolve: () => {
+      ready = true;
+      resolve();
+    }, reject });
+  });
+  try {
+    worker = new node_worker_threads.Worker(getWorkerPath(__dirname), { workerData: { dbPath } });
+    worker.on("message", (response) => {
+      const request2 = pending.get(response.id);
+      if (!request2) return;
+      pending.delete(response.id);
+      if (response.error) {
+        if (response.id === 0) lastError = response.error;
+        request2.reject(new Error(response.error));
+      } else {
+        request2.resolve(response.result);
+      }
     });
-    pool = null;
+    worker.on("error", fail);
+    worker.on("exit", () => {
+      if (ready || pending.size) fail(new Error("本地存储进程已退出，请重新启动应用"));
+      worker = null;
+    });
+  } catch (error) {
+    fail(error);
   }
-  pool = new pg.Pool({
-    host: config.host,
-    port: config.port,
-    database: config.database,
-    user: config.user,
-    password: config.password,
-    ssl: { rejectUnauthorized: false },
-    connectionTimeoutMillis: 1e4,
-    max: 5
+  await initialized;
+}
+function request(command) {
+  if (!worker || !ready) return Promise.reject(new Error(lastError));
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve: (value) => resolve(value), reject });
+    try {
+      worker.postMessage({ id, ...command });
+    } catch (error) {
+      pending.delete(id);
+      reject(error);
+    }
   });
 }
-async function testConnection() {
-  if (!pool) throw new Error("No database pool configured");
-  const start = Date.now();
-  const client = await pool.connect();
+async function getStorageInfo() {
+  if (!ready) return { ready: false, dbPath, totalRecords: 0, error: lastError };
   try {
-    await client.query("SELECT 1");
-    return { latencyMs: Date.now() - start };
-  } finally {
-    client.release();
+    return await request({ operation: "info" });
+  } catch (error) {
+    return { ready: false, dbPath, totalRecords: 0, error: error.message };
   }
 }
-async function ensureSchema() {
-  if (!pool) throw new Error("No database pool configured");
-  await pool.query(`
-    CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
-    CREATE TABLE IF NOT EXISTS file_records (
-      id         BIGSERIAL PRIMARY KEY,
-      file_path  TEXT NOT NULL,
-      parent_dir TEXT NOT NULL,
-      file_name  TEXT NOT NULL,
-      scan_root  TEXT NOT NULL DEFAULT '',
-      scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      type       TEXT NOT NULL DEFAULT 'game',
-      CONSTRAINT uq_file_path UNIQUE (file_path)
-    );
-
-    ALTER TABLE file_records ADD COLUMN IF NOT EXISTS type TEXT NOT NULL DEFAULT 'game';
-
-    CREATE INDEX IF NOT EXISTS idx_file_name_trgm ON file_records USING gin(file_name gin_trgm_ops);
-    CREATE INDEX IF NOT EXISTS idx_file_path_trgm ON file_records USING gin(file_path gin_trgm_ops);
-    CREATE INDEX IF NOT EXISTS idx_parent_dir     ON file_records (parent_dir);
-    CREATE INDEX IF NOT EXISTS idx_scan_root      ON file_records (scan_root);
-    CREATE INDEX IF NOT EXISTS idx_type           ON file_records (type);
-  `);
+function batchUpsertFiles(rows) {
+  return request({ operation: "upsert", rows });
 }
-async function batchUpsertFiles(rows) {
-  if (!pool || rows.length === 0) return;
-  const placeholders = rows.map((_, i) => {
-    const b = i * 5;
-    return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5})`;
-  }).join(", ");
-  const params = rows.flatMap((r) => [r.filePath, r.parentDir, r.fileName, r.scanRoot, r.type]);
-  await pool.query(
-    `INSERT INTO file_records (file_path, parent_dir, file_name, scan_root, type)
-     VALUES ${placeholders}
-     ON CONFLICT (file_path) DO UPDATE SET
-       parent_dir = EXCLUDED.parent_dir,
-       file_name  = EXCLUDED.file_name,
-       scan_root  = EXCLUDED.scan_root,
-       type       = EXCLUDED.type,
-       scanned_at = NOW()`,
-    params
-  );
+function searchFiles(term, limit, offset, type) {
+  return request({ operation: "search", term, limit, offset, type });
 }
-async function searchFiles(term, limit, offset, type) {
-  if (!pool) throw new Error("No database pool configured");
-  const pattern = `%${term}%`;
-  const typeClause = type ? ` AND type = $4` : "";
-  const countTypeClause = type ? ` AND type = $2` : "";
-  const dataParams = [pattern, limit, offset, ...type ? [type] : []];
-  const countParams = [pattern, ...type ? [type] : []];
-  const [data, count] = await Promise.all([
-    pool.query(
-      `SELECT id, file_path, parent_dir, file_name, scanned_at, type
-       FROM file_records
-       WHERE (file_name ILIKE $1 OR file_path ILIKE $1)${typeClause}
-       ORDER BY file_name
-       LIMIT $2 OFFSET $3`,
-      dataParams
-    ),
-    pool.query(
-      `SELECT COUNT(*) AS count FROM file_records WHERE (file_name ILIKE $1 OR file_path ILIKE $1)${countTypeClause}`,
-      countParams
-    )
-  ]);
-  return {
-    rows: data.rows.map((r) => ({
-      id: parseInt(r.id),
-      filePath: r.file_path,
-      parentDir: r.parent_dir,
-      fileName: r.file_name,
-      scannedAt: r.scanned_at,
-      type: r.type
-    })),
-    total: parseInt(count.rows[0].count)
-  };
+function getRecentFiles(limit, type) {
+  return request({ operation: "recent", limit, type });
 }
-async function getRecentFiles(limit, type) {
-  if (!pool) throw new Error("No database pool configured");
-  const typeClause = type ? ` WHERE type = $2` : "";
-  const params = [limit, ...type ? [type] : []];
-  const result = await pool.query(
-    `SELECT id, file_path, parent_dir, file_name, scanned_at, type
-     FROM file_records${typeClause} ORDER BY scanned_at DESC LIMIT $1`,
-    params
-  );
-  return result.rows.map((r) => ({
-    id: parseInt(r.id),
-    filePath: r.file_path,
-    parentDir: r.parent_dir,
-    fileName: r.file_name,
-    scannedAt: r.scanned_at,
-    type: r.type
-  }));
+function deleteByRoot(root) {
+  return request({ operation: "deleteRoot", root });
 }
-async function deleteByRoot(root) {
-  if (!pool) throw new Error("No database pool configured");
-  const result = await pool.query("DELETE FROM file_records WHERE scan_root = $1", [root]);
-  return result.rowCount ?? 0;
-}
-function isConnected() {
-  return pool !== null;
-}
-const store = new Store({
-  defaults: { dbConfig: null }
-});
-function getDbConfig() {
-  return store.get("dbConfig");
-}
-function saveDbConfig(config) {
-  store.set("dbConfig", config);
+async function close() {
+  const currentWorker = worker;
+  if (!currentWorker) return;
+  try {
+    if (ready) await request({ operation: "close" });
+  } finally {
+    ready = false;
+    await currentWorker.terminate();
+    worker = null;
+  }
 }
 const BATCH_SIZE = 500;
 const PROGRESS_INTERVAL = 100;
 async function scanDirectory(root, onProgress, cancelToken2, type = "game") {
   let count = 0;
+  let savedCount = 0;
   const skippedPaths = [];
   const buffer = [];
   async function walk(dir) {
@@ -199,8 +157,9 @@ async function scanDirectory(root, onProgress, cancelToken2, type = "game") {
         if (count % PROGRESS_INTERVAL === 0) {
           onProgress({ count, currentPath: fullPath, skipped: [...skippedPaths] });
         }
-        if (buffer.length >= BATCH_SIZE) {
+        if (buffer.length >= BATCH_SIZE && !cancelToken2.cancelled) {
           await batchUpsertFiles([...buffer]);
+          savedCount += buffer.length;
           buffer.length = 0;
         }
       }
@@ -209,11 +168,14 @@ async function scanDirectory(root, onProgress, cancelToken2, type = "game") {
   await walk(root);
   if (buffer.length > 0 && !cancelToken2.cancelled) {
     await batchUpsertFiles([...buffer]);
+    savedCount += buffer.length;
   }
-  return { totalFiles: count, skippedPaths, cancelled: cancelToken2.cancelled };
+  return { totalFiles: savedCount, skippedPaths, cancelled: cancelToken2.cancelled };
 }
 let mainWindow = null;
 let cancelToken = { cancelled: false };
+let activeScan = null;
+let quitting = false;
 const isDev = process.env["NODE_ENV"] === "development";
 function createWindow() {
   mainWindow = new electron.BrowserWindow({
@@ -222,7 +184,7 @@ function createWindow() {
     minWidth: 900,
     minHeight: 600,
     webPreferences: {
-      preload: path.join(__dirname, "../preload/preload.js"),
+      preload: path$1.join(__dirname, "../preload/preload.js"),
       sandbox: false,
       contextIsolation: true
     }
@@ -231,17 +193,18 @@ function createWindow() {
     mainWindow.loadURL(process.env["ELECTRON_RENDERER_URL"]);
     mainWindow.webContents.openDevTools();
   } else {
-    mainWindow.loadFile(path.join(__dirname, "../renderer/index.html"));
+    mainWindow.loadFile(path$1.join(__dirname, "../renderer/index.html"));
   }
 }
 electron.app.whenReady().then(async () => {
-  const savedConfig = getDbConfig();
-  if (savedConfig) {
-    try {
-      await createPool(savedConfig);
-      await ensureSchema();
-    } catch {
-    }
+  try {
+    await initialize(getDatabasePath({
+      packaged: electron.app.isPackaged,
+      executablePath: process.execPath,
+      appPath: electron.app.getAppPath(),
+      portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR
+    }));
+  } catch {
   }
   createWindow();
   electron.app.on("activate", () => {
@@ -251,51 +214,62 @@ electron.app.whenReady().then(async () => {
 electron.app.on("window-all-closed", () => {
   if (process.platform !== "darwin") electron.app.quit();
 });
-electron.ipcMain.handle("db:test-connection", async (_, config) => {
-  await createPool(config);
-  const result = await testConnection();
-  await ensureSchema();
-  return result;
+electron.app.on("before-quit", (event) => {
+  if (quitting) return;
+  event.preventDefault();
+  quitting = true;
+  cancelToken.cancelled = true;
+  void (async () => {
+    try {
+      await activeScan?.catch(() => {
+      });
+      await close();
+    } finally {
+      electron.app.quit();
+    }
+  })().catch((error) => console.error("关闭本地存储失败", error));
 });
-electron.ipcMain.handle("db:save-config", async (_, config) => {
-  saveDbConfig(config);
-});
-electron.ipcMain.handle("db:get-config", () => getDbConfig());
-electron.ipcMain.handle("db:status", async () => {
-  if (!isConnected()) return { connected: false };
-  try {
-    const r = await testConnection();
-    return { connected: true, latencyMs: r.latencyMs };
-  } catch {
-    return { connected: false };
-  }
+electron.ipcMain.handle("storage:info", () => getStorageInfo());
+electron.ipcMain.handle("storage:open-directory", async () => {
+  const info = await getStorageInfo();
+  const error = await electron.shell.openPath(path$1.dirname(info.dbPath));
+  if (error) throw new Error(error);
 });
 electron.ipcMain.handle("scan:start", async (event, { root, type }) => {
-  if (!isConnected()) return { ok: false, error: "数据库未连接，请先在设置页面配置数据库" };
+  if (quitting || activeScan) return { ok: false, error: "已有扫描正在进行，请等待扫描结束" };
+  const info = await getStorageInfo();
+  if (!info.ready) return { ok: false, error: info.error };
+  if (quitting || activeScan) return { ok: false, error: "已有扫描正在进行，请等待扫描结束" };
   cancelToken = { cancelled: false };
   try {
-    const result = await scanDirectory(
-      root,
-      (progress) => event.sender.send("scan:progress", progress),
+    const scan = scanDirectory(
+      path$1.resolve(root),
+      (progress) => {
+        if (!event.sender.isDestroyed()) event.sender.send("scan:progress", progress);
+      },
       cancelToken,
       type
     );
+    activeScan = scan;
+    const result = await scan;
     return { ok: true, ...result };
   } catch (err) {
     return { ok: false, error: err.message };
+  } finally {
+    activeScan = null;
   }
 });
 electron.ipcMain.on("scan:cancel", () => {
   cancelToken.cancelled = true;
 });
 electron.ipcMain.handle("scan:delete-root", async (_, root) => {
-  const count = await deleteByRoot(root);
+  if (activeScan) throw new Error("请等待扫描结束后再清除记录");
+  const count = await deleteByRoot(path$1.resolve(root));
   return { deletedCount: count };
 });
 electron.ipcMain.handle(
   "search:query",
   async (_, { term, limit, offset, type }) => {
-    if (!isConnected()) return { rows: [], total: 0, error: "No database connection" };
     if (!term.trim()) {
       const rows = await getRecentFiles(20, type);
       return { rows, total: rows.length };

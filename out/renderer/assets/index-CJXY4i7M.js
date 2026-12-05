@@ -6967,20 +6967,28 @@ var m = reactDomExports;
   client.hydrateRoot = m.hydrateRoot;
 }
 function Layout({ currentPage, onNavigate, children }) {
-  const [status, setStatus] = reactExports.useState({ connected: false });
+  const [status, setStatus] = reactExports.useState(null);
   reactExports.useEffect(() => {
+    let mounted = true;
     const check = async () => {
-      const s = await window.electronAPI.getDbStatus();
-      setStatus(s);
+      try {
+        const s = await window.electronAPI.getStorageInfo();
+        if (mounted) setStatus(s);
+      } catch (error) {
+        if (mounted) setStatus({ ready: false, dbPath: "", totalRecords: 0, error: error.message });
+      }
     };
     check();
     const id2 = setInterval(check, 3e4);
-    return () => clearInterval(id2);
-  }, []);
+    return () => {
+      mounted = false;
+      clearInterval(id2);
+    };
+  }, [currentPage]);
   const navItems = [
     { id: "search", label: "搜索文件", icon: "🔍" },
     { id: "scan", label: "扫描文件夹", icon: "📁" },
-    { id: "settings", label: "数据库设置", icon: "⚙️" }
+    { id: "settings", label: "本地数据", icon: "⚙️" }
   ];
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex h-screen bg-gray-50 overflow-hidden", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("aside", { className: "w-48 bg-gray-900 flex flex-col flex-shrink-0", children: [
@@ -7009,10 +7017,10 @@ function Layout({ currentPage, onNavigate, children }) {
             /* @__PURE__ */ jsxRuntimeExports.jsx(
               "div",
               {
-                className: `w-2.5 h-2.5 rounded-full flex-shrink-0 ${status.connected ? "bg-green-400" : "bg-red-500"}`
+                className: `w-2.5 h-2.5 rounded-full flex-shrink-0 ${status?.ready ? "bg-green-400" : "bg-red-500"}`
               }
             ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xs text-gray-500 truncate", children: status.connected ? `数据库已连接 ${status.latencyMs}ms` : "数据库未连接" })
+            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xs text-gray-500 truncate", children: status?.ready ? "本地存储已就绪" : status ? "本地存储不可用" : "正在检查本地存储" })
           ]
         }
       )
@@ -9793,33 +9801,35 @@ function SearchPage() {
   const [sorting, setSorting] = reactExports.useState([]);
   const [copied, setCopied] = reactExports.useState(null);
   const debounceRef = reactExports.useRef(null);
+  const requestIdRef = reactExports.useRef(0);
   const doSearch = reactExports.useCallback(async (q2, off, append, t2) => {
+    const requestId = ++requestIdRef.current;
     setLoading(true);
     setDbError(null);
     try {
       const r2 = await window.electronAPI.search(q2, PAGE_SIZE, off, t2);
-      if ("error" in r2 && r2.error) {
-        setDbError(r2.error);
-        if (!append) setRows([]);
-        return;
-      }
+      if (requestId !== requestIdRef.current) return;
       setTotal(r2.total);
       setRows((prev) => append ? [...prev, ...r2.rows] : r2.rows);
       setOffset(off + r2.rows.length);
     } catch (err) {
+      if (requestId !== requestIdRef.current) return;
       setDbError(err.message);
       if (!append) setRows([]);
+      setTotal(0);
     } finally {
-      setLoading(false);
+      if (requestId === requestIdRef.current) setLoading(false);
     }
   }, []);
   reactExports.useEffect(() => {
+    ++requestIdRef.current;
     if (debounceRef.current) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(() => {
       setOffset(0);
       doSearch(term, 0, false, type);
     }, DEBOUNCE_MS);
     return () => {
+      ++requestIdRef.current;
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, [term, type, doSearch]);
@@ -9914,8 +9924,9 @@ function SearchPage() {
     ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "flex-1 overflow-auto", children: dbError ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col items-center justify-center h-full text-gray-400", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-4xl mb-3", children: "🔌" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-red-500 mb-1", children: "数据库未连接" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-400", children: "请先在设置页面配置并保存数据库连接" })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-red-500 mb-1", children: "无法读取本地索引" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-500 max-w-xl px-6 break-all", children: dbError }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-400 mt-2", children: "请在“本地数据”页面查看存储状态" })
     ] }) : rows.length === 0 && !loading ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col items-center justify-center h-full text-gray-400", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-4xl mb-3", children: "🗂" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm", children: term ? "未找到匹配的文件" : "先扫描文件夹，或输入关键词搜索" })
@@ -9951,7 +9962,7 @@ function SearchPage() {
         row.id
       )) })
     ] }) }),
-    rows.length < total && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "px-6 py-3 border-t border-gray-200 bg-white flex items-center justify-between", children: [
+    !dbError && rows.length < total && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "px-6 py-3 border-t border-gray-200 bg-white flex items-center justify-between", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-xs text-gray-500", children: [
         "显示 ",
         rows.length.toLocaleString(),
@@ -9978,18 +9989,28 @@ function ScanPage() {
   const [progress, setProgress] = reactExports.useState(null);
   const [logs, setLogs] = reactExports.useState([]);
   const [confirmClear, setConfirmClear] = reactExports.useState(false);
+  const [error, setError] = reactExports.useState(null);
   const cleanupRef = reactExports.useRef(null);
   const handleBrowse = async () => {
-    const folder = await window.electronAPI.selectFolder();
-    if (folder) setRoot(folder);
+    try {
+      const folder = await window.electronAPI.selectFolder();
+      if (folder) setRoot(folder);
+    } catch (error2) {
+      setError(error2.message);
+    }
   };
   const handleScan = async () => {
     if (!root || scanning) return;
     setScanning(true);
+    setError(null);
     setProgress({ count: 0, currentPath: "正在初始化...", skipped: [] });
     cleanupRef.current = window.electronAPI.onProgress((p2) => setProgress(p2));
     try {
       const result = await window.electronAPI.startScan(root, type);
+      if (!result.ok) {
+        setError(result.error || "扫描失败");
+        return;
+      }
       setLogs((prev) => [
         {
           timestamp: (/* @__PURE__ */ new Date()).toLocaleString("zh-CN"),
@@ -10001,6 +10022,8 @@ function ScanPage() {
         },
         ...prev
       ]);
+    } catch (error2) {
+      setError(error2.message);
     } finally {
       cleanupRef.current?.();
       cleanupRef.current = null;
@@ -10019,8 +10042,13 @@ function ScanPage() {
       return;
     }
     setConfirmClear(false);
-    const r2 = await window.electronAPI.deleteRoot(root);
-    alert(`已清除 ${r2.deletedCount} 条记录`);
+    try {
+      const r2 = await window.electronAPI.deleteRoot(root);
+      setError(null);
+      alert(`已清除 ${r2.deletedCount} 条记录`);
+    } catch (error2) {
+      setError(error2.message);
+    }
   };
   reactExports.useEffect(() => () => {
     cleanupRef.current?.();
@@ -10028,8 +10056,9 @@ function ScanPage() {
   return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "h-full flex flex-col p-6 gap-5", children: [
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-xl font-semibold text-gray-900 mb-1", children: "扫描文件夹" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-500", children: "将指定文件夹下所有文件的路径信息写入数据库" })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-500", children: "将指定文件夹下所有文件的路径信息保存到本地索引" })
     ] }),
+    error && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "alert", className: "bg-red-50 border border-red-200 rounded-lg p-4 text-sm text-red-700 break-all", children: error }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-white rounded-xl shadow-sm border border-gray-200 p-5 space-y-4", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "block text-sm font-medium text-gray-700 mb-1.5", children: "扫描目录" }),
@@ -10143,129 +10172,69 @@ function ScanPage() {
   ] });
 }
 function SettingsPage() {
-  const [form, setForm] = reactExports.useState({
-    host: "",
-    port: 5432,
-    database: "",
-    user: "",
-    password: ""
-  });
-  const [showPassword, setShowPassword] = reactExports.useState(false);
-  const [testing, setTesting] = reactExports.useState(false);
-  const [testResult, setTestResult] = reactExports.useState(null);
-  const [saved, setSaved] = reactExports.useState(false);
-  reactExports.useEffect(() => {
-    window.electronAPI.getConfig().then((config) => {
-      if (config) setForm(config);
-    });
-  }, []);
-  const handleTest = async () => {
-    setTesting(true);
-    setTestResult(null);
+  const [info, setInfo] = reactExports.useState(null);
+  const [loading, setLoading] = reactExports.useState(false);
+  const [error, setError] = reactExports.useState(null);
+  const refresh = reactExports.useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      const r2 = await window.electronAPI.testConnection(form);
-      setTestResult({ ok: true, message: `连接成功（延迟 ${r2.latencyMs}ms）` });
-    } catch (err) {
-      setTestResult({ ok: false, message: err.message || "连接失败" });
+      setInfo(await window.electronAPI.getStorageInfo());
+    } catch (error2) {
+      setError(error2.message);
     } finally {
-      setTesting(false);
+      setLoading(false);
+    }
+  }, []);
+  reactExports.useEffect(() => {
+    void refresh();
+  }, [refresh]);
+  const openDirectory = async () => {
+    try {
+      await window.electronAPI.openDataDirectory();
+    } catch (error2) {
+      setError(error2.message);
     }
   };
-  const handleSave = async () => {
-    await window.electronAPI.saveConfig(form);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2e3);
-  };
-  const field = (label, key, type = "text", placeholder) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "block text-sm font-medium text-gray-700 mb-1", children: label }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx(
-      "input",
-      {
-        type,
-        value: form[key],
-        onChange: (e) => setForm((f2) => ({
-          ...f2,
-          [key]: key === "port" ? parseInt(e.target.value) || 5432 : e.target.value
-        })),
-        placeholder,
-        className: "w-full px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-      }
-    )
-  ] });
-  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "h-full overflow-y-auto p-8", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "max-w-lg", children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-xl font-semibold text-gray-900 mb-1", children: "数据库连接配置" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-500 mb-6", children: "配置阿里云 PostgreSQL 连接信息" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-4", children: [
-      field("主机地址", "host", "text", "e.g. rm-xxx.pg.rds.aliyuncs.com"),
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "h-full overflow-y-auto p-8", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "max-w-2xl", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-xl font-semibold text-gray-900 mb-1", children: "本地数据" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-500 mb-6", children: "文件索引自动保存在本机，无需配置数据库连接。" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-5", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "block text-sm font-medium text-gray-700 mb-1", children: "端口" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "input",
-          {
-            type: "number",
-            value: form.port,
-            onChange: (e) => setForm((f2) => ({ ...f2, port: parseInt(e.target.value) || 5432 })),
-            className: "w-32 px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-          }
-        )
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-medium text-gray-700 mb-1", children: "存储状态" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: `text-sm ${info?.ready ? "text-green-700" : "text-red-600"}`, children: loading ? "正在检查..." : info?.ready ? "本地存储已就绪" : "本地存储不可用" })
       ] }),
-      field("数据库名", "database", "text", "e.g. file_manager"),
-      field("用户名", "user", "text"),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "block text-sm font-medium text-gray-700 mb-1", children: "密码" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex gap-2", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "input",
-            {
-              type: showPassword ? "text" : "password",
-              value: form.password,
-              onChange: (e) => setForm((f2) => ({ ...f2, password: e.target.value })),
-              className: "flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-            }
-          ),
-          /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "button",
-            {
-              type: "button",
-              onClick: () => setShowPassword((v2) => !v2),
-              className: "px-3 py-2 text-sm text-gray-500 border border-gray-300 rounded-md hover:bg-gray-50",
-              children: showPassword ? "隐藏" : "显示"
-            }
-          )
-        ] })
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-medium text-gray-700 mb-1", children: "索引文件位置" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-mono text-gray-600 break-all select-text", children: info?.dbPath || "—" })
       ] }),
-      testResult && /* @__PURE__ */ jsxRuntimeExports.jsxs(
-        "div",
-        {
-          className: `flex items-center gap-2 px-3 py-2 rounded-md text-sm ${testResult.ok ? "bg-green-50 text-green-700 border border-green-200" : "bg-red-50 text-red-700 border border-red-200"}`,
-          children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: testResult.ok ? "✅" : "❌" }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: testResult.message })
-          ]
-        }
-      ),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex gap-3 pt-2", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-medium text-gray-700 mb-1", children: "已保存文件" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-2xl font-semibold text-gray-900", children: info?.ready ? info.totalRecords.toLocaleString() : "—" })
+      ] }),
+      (error || info?.error) && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "alert", className: "text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 break-all", children: error || info?.error }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex gap-3", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx(
           "button",
           {
-            onClick: handleTest,
-            disabled: testing || !form.host,
-            className: "px-4 py-2 text-sm font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
-            children: testing ? "测试中..." : "测试连接"
+            onClick: openDirectory,
+            disabled: !info?.ready,
+            className: "px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50",
+            children: "打开数据目录"
           }
         ),
         /* @__PURE__ */ jsxRuntimeExports.jsx(
           "button",
           {
-            onClick: handleSave,
-            disabled: !form.host,
-            className: "px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
-            children: saved ? "✓ 已保存" : "保存配置"
+            onClick: refresh,
+            disabled: loading,
+            className: "px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50",
+            children: "刷新"
           }
         )
       ] })
     ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-400 mt-4", children: "⚠️ 配置保存在本地系统中，密码不会上传任何服务器" })
+    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-500 mt-4", children: "数据保存在应用目录的 data 文件夹内。若目录没有写入权限，请将应用安装到可写的目录后重新启动。" })
   ] }) });
 }
 function App() {

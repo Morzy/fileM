@@ -1,11 +1,8 @@
 "use strict";
 const electron = require("electron");
 electron.contextBridge.exposeInMainWorld("electronAPI", {
-  // DB
-  testConnection: (config) => electron.ipcRenderer.invoke("db:test-connection", config),
-  saveConfig: (config) => electron.ipcRenderer.invoke("db:save-config", config),
-  getConfig: () => electron.ipcRenderer.invoke("db:get-config"),
-  getDbStatus: () => electron.ipcRenderer.invoke("db:status"),
+  getStorageInfo: () => electron.ipcRenderer.invoke("storage:info"),
+  openDataDirectory: () => electron.ipcRenderer.invoke("storage:open-directory"),
   // Scan
   startScan: (root, type) => electron.ipcRenderer.invoke("scan:start", { root, type }),
   cancelScan: () => electron.ipcRenderer.send("scan:cancel"),
