@@ -6966,3283 +6966,1044 @@ var m = reactDomExports;
   client.createRoot = m.createRoot;
   client.hydrateRoot = m.hydrateRoot;
 }
-function Layout({ currentPage, onNavigate, children }) {
-  const [status, setStatus] = reactExports.useState(null);
-  reactExports.useEffect(() => {
-    let mounted = true;
-    const check = async () => {
-      try {
-        const s = await window.electronAPI.getStorageInfo();
-        if (mounted) setStatus(s);
-      } catch (error) {
-        if (mounted) setStatus({ ready: false, dbPath: "", totalRecords: 0, error: error.message });
-      }
-    };
-    check();
-    const id2 = setInterval(check, 3e4);
-    return () => {
-      mounted = false;
-      clearInterval(id2);
-    };
-  }, [currentPage]);
-  const navItems = [
-    { id: "search", label: "搜索文件", icon: "🔍" },
-    { id: "scan", label: "扫描文件夹", icon: "📁" },
-    { id: "settings", label: "本地数据", icon: "⚙️" }
-  ];
-  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex h-screen bg-gray-50 overflow-hidden", children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("aside", { className: "w-48 bg-gray-900 flex flex-col flex-shrink-0", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "px-5 py-5 border-b border-gray-800", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { className: "text-white font-bold text-xl tracking-wide", children: "FileM" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-gray-500 text-xs mt-0.5", children: "文件目录管理器" })
-      ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("nav", { className: "flex-1 py-3", children: navItems.map(({ id: id2, label, icon }) => /* @__PURE__ */ jsxRuntimeExports.jsxs(
-        "button",
-        {
-          onClick: () => onNavigate(id2),
-          className: `w-full flex items-center gap-3 px-5 py-3 text-sm transition-colors text-left ${currentPage === id2 ? "bg-blue-600 text-white" : "text-gray-400 hover:bg-gray-800 hover:text-white"}`,
-          children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: icon }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: label })
-          ]
-        },
-        id2
-      )) }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs(
-        "button",
-        {
-          onClick: () => onNavigate("settings"),
-          className: "px-5 py-4 border-t border-gray-800 flex items-center gap-2.5 hover:bg-gray-800 transition-colors w-full text-left",
-          children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsx(
-              "div",
-              {
-                className: `w-2.5 h-2.5 rounded-full flex-shrink-0 ${status?.ready ? "bg-green-400" : "bg-red-500"}`
-              }
-            ),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xs text-gray-500 truncate", children: status?.ready ? "本地存储已就绪" : status ? "本地存储不可用" : "正在检查本地存储" })
-          ]
-        }
-      )
-    ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("main", { className: "flex-1 overflow-hidden", children })
-  ] });
-}
-/**
-   * table-core
-   *
-   * Copyright (c) TanStack
-   *
-   * This source code is licensed under the MIT license found in the
-   * LICENSE.md file in the root directory of this source tree.
-   *
-   * @license MIT
-   */
-function createColumnHelper() {
-  return {
-    accessor: (accessor, column) => {
-      return typeof accessor === "function" ? {
-        ...column,
-        accessorFn: accessor
-      } : {
-        ...column,
-        accessorKey: accessor
-      };
-    },
-    display: (column) => column,
-    group: (column) => column
-  };
-}
-function functionalUpdate(updater, input) {
-  return typeof updater === "function" ? updater(input) : updater;
-}
-function makeStateUpdater(key, instance) {
-  return (updater) => {
-    instance.setState((old) => {
-      return {
-        ...old,
-        [key]: functionalUpdate(updater, old[key])
-      };
-    });
-  };
-}
-function isFunction(d) {
-  return d instanceof Function;
-}
-function isNumberArray(d) {
-  return Array.isArray(d) && d.every((val) => typeof val === "number");
-}
-function flattenBy(arr, getChildren) {
-  const flat = [];
-  const recurse = (subArr) => {
-    subArr.forEach((item) => {
-      flat.push(item);
-      const children = getChildren(item);
-      if (children != null && children.length) {
-        recurse(children);
-      }
-    });
-  };
-  recurse(arr);
-  return flat;
-}
-function memo(getDeps, fn, opts) {
-  let deps = [];
-  let result;
-  return (depArgs) => {
-    let depTime;
-    if (opts.key && opts.debug) depTime = Date.now();
-    const newDeps = getDeps(depArgs);
-    const depsChanged = newDeps.length !== deps.length || newDeps.some((dep, index) => deps[index] !== dep);
-    if (!depsChanged) {
-      return result;
-    }
-    deps = newDeps;
-    let resultTime;
-    if (opts.key && opts.debug) resultTime = Date.now();
-    result = fn(...newDeps);
-    opts == null || opts.onChange == null || opts.onChange(result);
-    if (opts.key && opts.debug) {
-      if (opts != null && opts.debug()) {
-        const depEndTime = Math.round((Date.now() - depTime) * 100) / 100;
-        const resultEndTime = Math.round((Date.now() - resultTime) * 100) / 100;
-        const resultFpsPercentage = resultEndTime / 16;
-        const pad = (str, num) => {
-          str = String(str);
-          while (str.length < num) {
-            str = " " + str;
-          }
-          return str;
-        };
-        console.info(`%c⏱ ${pad(resultEndTime, 5)} /${pad(depEndTime, 5)} ms`, `
-            font-size: .6rem;
-            font-weight: bold;
-            color: hsl(${Math.max(0, Math.min(120 - 120 * resultFpsPercentage, 120))}deg 100% 31%);`, opts == null ? void 0 : opts.key);
-      }
-    }
-    return result;
-  };
-}
-function getMemoOptions(tableOptions, debugLevel, key, onChange) {
-  return {
-    debug: () => {
-      var _tableOptions$debugAl;
-      return (_tableOptions$debugAl = tableOptions == null ? void 0 : tableOptions.debugAll) != null ? _tableOptions$debugAl : tableOptions[debugLevel];
-    },
-    key: false,
-    onChange
-  };
-}
-function createCell(table, row, column, columnId) {
-  const getRenderValue = () => {
-    var _cell$getValue;
-    return (_cell$getValue = cell.getValue()) != null ? _cell$getValue : table.options.renderFallbackValue;
-  };
-  const cell = {
-    id: `${row.id}_${column.id}`,
-    row,
-    column,
-    getValue: () => row.getValue(columnId),
-    renderValue: getRenderValue,
-    getContext: memo(() => [table, column, row, cell], (table2, column2, row2, cell2) => ({
-      table: table2,
-      column: column2,
-      row: row2,
-      cell: cell2,
-      getValue: cell2.getValue,
-      renderValue: cell2.renderValue
-    }), getMemoOptions(table.options, "debugCells"))
-  };
-  table._features.forEach((feature) => {
-    feature.createCell == null || feature.createCell(cell, column, row, table);
-  }, {});
-  return cell;
-}
-function createColumn(table, columnDef, depth, parent) {
-  var _ref, _resolvedColumnDef$id;
-  const defaultColumn = table._getDefaultColumnDef();
-  const resolvedColumnDef = {
-    ...defaultColumn,
-    ...columnDef
-  };
-  const accessorKey = resolvedColumnDef.accessorKey;
-  let id2 = (_ref = (_resolvedColumnDef$id = resolvedColumnDef.id) != null ? _resolvedColumnDef$id : accessorKey ? typeof String.prototype.replaceAll === "function" ? accessorKey.replaceAll(".", "_") : accessorKey.replace(/\./g, "_") : void 0) != null ? _ref : typeof resolvedColumnDef.header === "string" ? resolvedColumnDef.header : void 0;
-  let accessorFn;
-  if (resolvedColumnDef.accessorFn) {
-    accessorFn = resolvedColumnDef.accessorFn;
-  } else if (accessorKey) {
-    if (accessorKey.includes(".")) {
-      accessorFn = (originalRow) => {
-        let result = originalRow;
-        for (const key of accessorKey.split(".")) {
-          var _result;
-          result = (_result = result) == null ? void 0 : _result[key];
-        }
-        return result;
-      };
-    } else {
-      accessorFn = (originalRow) => originalRow[resolvedColumnDef.accessorKey];
-    }
-  }
-  if (!id2) {
-    throw new Error();
-  }
-  let column = {
-    id: `${String(id2)}`,
-    accessorFn,
-    parent,
-    depth,
-    columnDef: resolvedColumnDef,
-    columns: [],
-    getFlatColumns: memo(() => [true], () => {
-      var _column$columns;
-      return [column, ...(_column$columns = column.columns) == null ? void 0 : _column$columns.flatMap((d) => d.getFlatColumns())];
-    }, getMemoOptions(table.options, "debugColumns")),
-    getLeafColumns: memo(() => [table._getOrderColumnsFn()], (orderColumns2) => {
-      var _column$columns2;
-      if ((_column$columns2 = column.columns) != null && _column$columns2.length) {
-        let leafColumns = column.columns.flatMap((column2) => column2.getLeafColumns());
-        return orderColumns2(leafColumns);
-      }
-      return [column];
-    }, getMemoOptions(table.options, "debugColumns"))
-  };
-  for (const feature of table._features) {
-    feature.createColumn == null || feature.createColumn(column, table);
-  }
-  return column;
-}
-const debug = "debugHeaders";
-function createHeader(table, column, options) {
-  var _options$id;
-  const id2 = (_options$id = options.id) != null ? _options$id : column.id;
-  let header = {
-    id: id2,
-    column,
-    index: options.index,
-    isPlaceholder: !!options.isPlaceholder,
-    placeholderId: options.placeholderId,
-    depth: options.depth,
-    subHeaders: [],
-    colSpan: 0,
-    rowSpan: 0,
-    headerGroup: null,
-    getLeafHeaders: () => {
-      const leafHeaders = [];
-      const recurseHeader = (h) => {
-        if (h.subHeaders && h.subHeaders.length) {
-          h.subHeaders.map(recurseHeader);
-        }
-        leafHeaders.push(h);
-      };
-      recurseHeader(header);
-      return leafHeaders;
-    },
-    getContext: () => ({
-      table,
-      header,
-      column
-    })
-  };
-  table._features.forEach((feature) => {
-    feature.createHeader == null || feature.createHeader(header, table);
-  });
-  return header;
-}
-const Headers = {
-  createTable: (table) => {
-    table.getHeaderGroups = memo(() => [table.getAllColumns(), table.getVisibleLeafColumns(), table.getState().columnPinning.left, table.getState().columnPinning.right], (allColumns, leafColumns, left, right) => {
-      var _left$map$filter, _right$map$filter;
-      const leftColumns = (_left$map$filter = left == null ? void 0 : left.map((columnId) => leafColumns.find((d) => d.id === columnId)).filter(Boolean)) != null ? _left$map$filter : [];
-      const rightColumns = (_right$map$filter = right == null ? void 0 : right.map((columnId) => leafColumns.find((d) => d.id === columnId)).filter(Boolean)) != null ? _right$map$filter : [];
-      const centerColumns = leafColumns.filter((column) => !(left != null && left.includes(column.id)) && !(right != null && right.includes(column.id)));
-      const headerGroups = buildHeaderGroups(allColumns, [...leftColumns, ...centerColumns, ...rightColumns], table);
-      return headerGroups;
-    }, getMemoOptions(table.options, debug));
-    table.getCenterHeaderGroups = memo(() => [table.getAllColumns(), table.getVisibleLeafColumns(), table.getState().columnPinning.left, table.getState().columnPinning.right], (allColumns, leafColumns, left, right) => {
-      leafColumns = leafColumns.filter((column) => !(left != null && left.includes(column.id)) && !(right != null && right.includes(column.id)));
-      return buildHeaderGroups(allColumns, leafColumns, table, "center");
-    }, getMemoOptions(table.options, debug));
-    table.getLeftHeaderGroups = memo(() => [table.getAllColumns(), table.getVisibleLeafColumns(), table.getState().columnPinning.left], (allColumns, leafColumns, left) => {
-      var _left$map$filter2;
-      const orderedLeafColumns = (_left$map$filter2 = left == null ? void 0 : left.map((columnId) => leafColumns.find((d) => d.id === columnId)).filter(Boolean)) != null ? _left$map$filter2 : [];
-      return buildHeaderGroups(allColumns, orderedLeafColumns, table, "left");
-    }, getMemoOptions(table.options, debug));
-    table.getRightHeaderGroups = memo(() => [table.getAllColumns(), table.getVisibleLeafColumns(), table.getState().columnPinning.right], (allColumns, leafColumns, right) => {
-      var _right$map$filter2;
-      const orderedLeafColumns = (_right$map$filter2 = right == null ? void 0 : right.map((columnId) => leafColumns.find((d) => d.id === columnId)).filter(Boolean)) != null ? _right$map$filter2 : [];
-      return buildHeaderGroups(allColumns, orderedLeafColumns, table, "right");
-    }, getMemoOptions(table.options, debug));
-    table.getFooterGroups = memo(() => [table.getHeaderGroups()], (headerGroups) => {
-      return [...headerGroups].reverse();
-    }, getMemoOptions(table.options, debug));
-    table.getLeftFooterGroups = memo(() => [table.getLeftHeaderGroups()], (headerGroups) => {
-      return [...headerGroups].reverse();
-    }, getMemoOptions(table.options, debug));
-    table.getCenterFooterGroups = memo(() => [table.getCenterHeaderGroups()], (headerGroups) => {
-      return [...headerGroups].reverse();
-    }, getMemoOptions(table.options, debug));
-    table.getRightFooterGroups = memo(() => [table.getRightHeaderGroups()], (headerGroups) => {
-      return [...headerGroups].reverse();
-    }, getMemoOptions(table.options, debug));
-    table.getFlatHeaders = memo(() => [table.getHeaderGroups()], (headerGroups) => {
-      return headerGroups.map((headerGroup) => {
-        return headerGroup.headers;
-      }).flat();
-    }, getMemoOptions(table.options, debug));
-    table.getLeftFlatHeaders = memo(() => [table.getLeftHeaderGroups()], (left) => {
-      return left.map((headerGroup) => {
-        return headerGroup.headers;
-      }).flat();
-    }, getMemoOptions(table.options, debug));
-    table.getCenterFlatHeaders = memo(() => [table.getCenterHeaderGroups()], (left) => {
-      return left.map((headerGroup) => {
-        return headerGroup.headers;
-      }).flat();
-    }, getMemoOptions(table.options, debug));
-    table.getRightFlatHeaders = memo(() => [table.getRightHeaderGroups()], (left) => {
-      return left.map((headerGroup) => {
-        return headerGroup.headers;
-      }).flat();
-    }, getMemoOptions(table.options, debug));
-    table.getCenterLeafHeaders = memo(() => [table.getCenterFlatHeaders()], (flatHeaders) => {
-      return flatHeaders.filter((header) => {
-        var _header$subHeaders;
-        return !((_header$subHeaders = header.subHeaders) != null && _header$subHeaders.length);
-      });
-    }, getMemoOptions(table.options, debug));
-    table.getLeftLeafHeaders = memo(() => [table.getLeftFlatHeaders()], (flatHeaders) => {
-      return flatHeaders.filter((header) => {
-        var _header$subHeaders2;
-        return !((_header$subHeaders2 = header.subHeaders) != null && _header$subHeaders2.length);
-      });
-    }, getMemoOptions(table.options, debug));
-    table.getRightLeafHeaders = memo(() => [table.getRightFlatHeaders()], (flatHeaders) => {
-      return flatHeaders.filter((header) => {
-        var _header$subHeaders3;
-        return !((_header$subHeaders3 = header.subHeaders) != null && _header$subHeaders3.length);
-      });
-    }, getMemoOptions(table.options, debug));
-    table.getLeafHeaders = memo(() => [table.getLeftHeaderGroups(), table.getCenterHeaderGroups(), table.getRightHeaderGroups()], (left, center, right) => {
-      var _left$0$headers, _left$, _center$0$headers, _center$, _right$0$headers, _right$;
-      return [...(_left$0$headers = (_left$ = left[0]) == null ? void 0 : _left$.headers) != null ? _left$0$headers : [], ...(_center$0$headers = (_center$ = center[0]) == null ? void 0 : _center$.headers) != null ? _center$0$headers : [], ...(_right$0$headers = (_right$ = right[0]) == null ? void 0 : _right$.headers) != null ? _right$0$headers : []].map((header) => {
-        return header.getLeafHeaders();
-      }).flat();
-    }, getMemoOptions(table.options, debug));
-  }
-};
-function buildHeaderGroups(allColumns, columnsToGroup, table, headerFamily) {
-  var _headerGroups$0$heade, _headerGroups$;
-  let maxDepth = 0;
-  const findMaxDepth = function(columns, depth) {
-    if (depth === void 0) {
-      depth = 1;
-    }
-    maxDepth = Math.max(maxDepth, depth);
-    columns.filter((column) => column.getIsVisible()).forEach((column) => {
-      var _column$columns;
-      if ((_column$columns = column.columns) != null && _column$columns.length) {
-        findMaxDepth(column.columns, depth + 1);
-      }
-    }, 0);
-  };
-  findMaxDepth(allColumns);
-  let headerGroups = [];
-  const createHeaderGroup = (headersToGroup, depth) => {
-    const headerGroup = {
-      depth,
-      id: [headerFamily, `${depth}`].filter(Boolean).join("_"),
-      headers: []
-    };
-    const pendingParentHeaders = [];
-    headersToGroup.forEach((headerToGroup) => {
-      const latestPendingParentHeader = [...pendingParentHeaders].reverse()[0];
-      const isLeafHeader = headerToGroup.column.depth === headerGroup.depth;
-      let column;
-      let isPlaceholder = false;
-      if (isLeafHeader && headerToGroup.column.parent) {
-        column = headerToGroup.column.parent;
-      } else {
-        column = headerToGroup.column;
-        isPlaceholder = true;
-      }
-      if (latestPendingParentHeader && (latestPendingParentHeader == null ? void 0 : latestPendingParentHeader.column) === column) {
-        latestPendingParentHeader.subHeaders.push(headerToGroup);
-      } else {
-        const header = createHeader(table, column, {
-          id: [headerFamily, depth, column.id, headerToGroup == null ? void 0 : headerToGroup.id].filter(Boolean).join("_"),
-          isPlaceholder,
-          placeholderId: isPlaceholder ? `${pendingParentHeaders.filter((d) => d.column === column).length}` : void 0,
-          depth,
-          index: pendingParentHeaders.length
-        });
-        header.subHeaders.push(headerToGroup);
-        pendingParentHeaders.push(header);
-      }
-      headerGroup.headers.push(headerToGroup);
-      headerToGroup.headerGroup = headerGroup;
-    });
-    headerGroups.push(headerGroup);
-    if (depth > 0) {
-      createHeaderGroup(pendingParentHeaders, depth - 1);
-    }
-  };
-  const bottomHeaders = columnsToGroup.map((column, index) => createHeader(table, column, {
-    depth: maxDepth,
-    index
-  }));
-  createHeaderGroup(bottomHeaders, maxDepth - 1);
-  headerGroups.reverse();
-  const recurseHeadersForSpans = (headers) => {
-    const filteredHeaders = headers.filter((header) => header.column.getIsVisible());
-    return filteredHeaders.map((header) => {
-      let colSpan = 0;
-      let rowSpan = 0;
-      let childRowSpans = [0];
-      if (header.subHeaders && header.subHeaders.length) {
-        childRowSpans = [];
-        recurseHeadersForSpans(header.subHeaders).forEach((_ref) => {
-          let {
-            colSpan: childColSpan,
-            rowSpan: childRowSpan
-          } = _ref;
-          colSpan += childColSpan;
-          childRowSpans.push(childRowSpan);
-        });
-      } else {
-        colSpan = 1;
-      }
-      const minChildRowSpan = Math.min(...childRowSpans);
-      rowSpan = rowSpan + minChildRowSpan;
-      header.colSpan = colSpan;
-      header.rowSpan = rowSpan;
-      return {
-        colSpan,
-        rowSpan
-      };
-    });
-  };
-  recurseHeadersForSpans((_headerGroups$0$heade = (_headerGroups$ = headerGroups[0]) == null ? void 0 : _headerGroups$.headers) != null ? _headerGroups$0$heade : []);
-  return headerGroups;
-}
-const createRow = (table, id2, original, rowIndex, depth, subRows, parentId) => {
-  let row = {
-    id: id2,
-    index: rowIndex,
-    original,
-    depth,
-    parentId,
-    _valuesCache: {},
-    _uniqueValuesCache: {},
-    getValue: (columnId) => {
-      if (row._valuesCache.hasOwnProperty(columnId)) {
-        return row._valuesCache[columnId];
-      }
-      const column = table.getColumn(columnId);
-      if (!(column != null && column.accessorFn)) {
-        return void 0;
-      }
-      row._valuesCache[columnId] = column.accessorFn(row.original, rowIndex);
-      return row._valuesCache[columnId];
-    },
-    getUniqueValues: (columnId) => {
-      if (row._uniqueValuesCache.hasOwnProperty(columnId)) {
-        return row._uniqueValuesCache[columnId];
-      }
-      const column = table.getColumn(columnId);
-      if (!(column != null && column.accessorFn)) {
-        return void 0;
-      }
-      if (!column.columnDef.getUniqueValues) {
-        row._uniqueValuesCache[columnId] = [row.getValue(columnId)];
-        return row._uniqueValuesCache[columnId];
-      }
-      row._uniqueValuesCache[columnId] = column.columnDef.getUniqueValues(row.original, rowIndex);
-      return row._uniqueValuesCache[columnId];
-    },
-    renderValue: (columnId) => {
-      var _row$getValue;
-      return (_row$getValue = row.getValue(columnId)) != null ? _row$getValue : table.options.renderFallbackValue;
-    },
-    subRows: [],
-    getLeafRows: () => flattenBy(row.subRows, (d) => d.subRows),
-    getParentRow: () => row.parentId ? table.getRow(row.parentId, true) : void 0,
-    getParentRows: () => {
-      let parentRows = [];
-      let currentRow = row;
-      while (true) {
-        const parentRow = currentRow.getParentRow();
-        if (!parentRow) break;
-        parentRows.push(parentRow);
-        currentRow = parentRow;
-      }
-      return parentRows.reverse();
-    },
-    getAllCells: memo(() => [table.getAllLeafColumns()], (leafColumns) => {
-      return leafColumns.map((column) => {
-        return createCell(table, row, column, column.id);
-      });
-    }, getMemoOptions(table.options, "debugRows")),
-    _getAllCellsByColumnId: memo(() => [row.getAllCells()], (allCells) => {
-      return allCells.reduce((acc, cell) => {
-        acc[cell.column.id] = cell;
-        return acc;
-      }, {});
-    }, getMemoOptions(table.options, "debugRows"))
-  };
-  for (let i = 0; i < table._features.length; i++) {
-    const feature = table._features[i];
-    feature == null || feature.createRow == null || feature.createRow(row, table);
-  }
-  return row;
-};
-const ColumnFaceting = {
-  createColumn: (column, table) => {
-    column._getFacetedRowModel = table.options.getFacetedRowModel && table.options.getFacetedRowModel(table, column.id);
-    column.getFacetedRowModel = () => {
-      if (!column._getFacetedRowModel) {
-        return table.getPreFilteredRowModel();
-      }
-      return column._getFacetedRowModel();
-    };
-    column._getFacetedUniqueValues = table.options.getFacetedUniqueValues && table.options.getFacetedUniqueValues(table, column.id);
-    column.getFacetedUniqueValues = () => {
-      if (!column._getFacetedUniqueValues) {
-        return /* @__PURE__ */ new Map();
-      }
-      return column._getFacetedUniqueValues();
-    };
-    column._getFacetedMinMaxValues = table.options.getFacetedMinMaxValues && table.options.getFacetedMinMaxValues(table, column.id);
-    column.getFacetedMinMaxValues = () => {
-      if (!column._getFacetedMinMaxValues) {
-        return void 0;
-      }
-      return column._getFacetedMinMaxValues();
-    };
-  }
-};
-const includesString = (row, columnId, filterValue) => {
-  var _filterValue$toString, _row$getValue;
-  const search = filterValue == null || (_filterValue$toString = filterValue.toString()) == null ? void 0 : _filterValue$toString.toLowerCase();
-  return Boolean((_row$getValue = row.getValue(columnId)) == null || (_row$getValue = _row$getValue.toString()) == null || (_row$getValue = _row$getValue.toLowerCase()) == null ? void 0 : _row$getValue.includes(search));
-};
-includesString.autoRemove = (val) => testFalsey(val);
-const includesStringSensitive = (row, columnId, filterValue) => {
-  var _row$getValue2;
-  return Boolean((_row$getValue2 = row.getValue(columnId)) == null || (_row$getValue2 = _row$getValue2.toString()) == null ? void 0 : _row$getValue2.includes(filterValue));
-};
-includesStringSensitive.autoRemove = (val) => testFalsey(val);
-const equalsString = (row, columnId, filterValue) => {
-  var _row$getValue3;
-  return ((_row$getValue3 = row.getValue(columnId)) == null || (_row$getValue3 = _row$getValue3.toString()) == null ? void 0 : _row$getValue3.toLowerCase()) === (filterValue == null ? void 0 : filterValue.toLowerCase());
-};
-equalsString.autoRemove = (val) => testFalsey(val);
-const arrIncludes = (row, columnId, filterValue) => {
-  var _row$getValue4;
-  return (_row$getValue4 = row.getValue(columnId)) == null ? void 0 : _row$getValue4.includes(filterValue);
-};
-arrIncludes.autoRemove = (val) => testFalsey(val);
-const arrIncludesAll = (row, columnId, filterValue) => {
-  return !filterValue.some((val) => {
-    var _row$getValue5;
-    return !((_row$getValue5 = row.getValue(columnId)) != null && _row$getValue5.includes(val));
-  });
-};
-arrIncludesAll.autoRemove = (val) => testFalsey(val) || !(val != null && val.length);
-const arrIncludesSome = (row, columnId, filterValue) => {
-  return filterValue.some((val) => {
-    var _row$getValue6;
-    return (_row$getValue6 = row.getValue(columnId)) == null ? void 0 : _row$getValue6.includes(val);
-  });
-};
-arrIncludesSome.autoRemove = (val) => testFalsey(val) || !(val != null && val.length);
-const equals = (row, columnId, filterValue) => {
-  return row.getValue(columnId) === filterValue;
-};
-equals.autoRemove = (val) => testFalsey(val);
-const weakEquals = (row, columnId, filterValue) => {
-  return row.getValue(columnId) == filterValue;
-};
-weakEquals.autoRemove = (val) => testFalsey(val);
-const inNumberRange = (row, columnId, filterValue) => {
-  let [min2, max2] = filterValue;
-  const rowValue = row.getValue(columnId);
-  return rowValue >= min2 && rowValue <= max2;
-};
-inNumberRange.resolveFilterValue = (val) => {
-  let [unsafeMin, unsafeMax] = val;
-  let parsedMin = typeof unsafeMin !== "number" ? parseFloat(unsafeMin) : unsafeMin;
-  let parsedMax = typeof unsafeMax !== "number" ? parseFloat(unsafeMax) : unsafeMax;
-  let min2 = unsafeMin === null || Number.isNaN(parsedMin) ? -Infinity : parsedMin;
-  let max2 = unsafeMax === null || Number.isNaN(parsedMax) ? Infinity : parsedMax;
-  if (min2 > max2) {
-    const temp = min2;
-    min2 = max2;
-    max2 = temp;
-  }
-  return [min2, max2];
-};
-inNumberRange.autoRemove = (val) => testFalsey(val) || testFalsey(val[0]) && testFalsey(val[1]);
-const filterFns = {
-  includesString,
-  includesStringSensitive,
-  equalsString,
-  arrIncludes,
-  arrIncludesAll,
-  arrIncludesSome,
-  equals,
-  weakEquals,
-  inNumberRange
-};
-function testFalsey(val) {
-  return val === void 0 || val === null || val === "";
-}
-const ColumnFiltering = {
-  getDefaultColumnDef: () => {
-    return {
-      filterFn: "auto"
-    };
-  },
-  getInitialState: (state) => {
-    return {
-      columnFilters: [],
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onColumnFiltersChange: makeStateUpdater("columnFilters", table),
-      filterFromLeafRows: false,
-      maxLeafRowFilterDepth: 100
-    };
-  },
-  createColumn: (column, table) => {
-    column.getAutoFilterFn = () => {
-      const firstRow = table.getCoreRowModel().flatRows[0];
-      const value = firstRow == null ? void 0 : firstRow.getValue(column.id);
-      if (typeof value === "string") {
-        return filterFns.includesString;
-      }
-      if (typeof value === "number") {
-        return filterFns.inNumberRange;
-      }
-      if (typeof value === "boolean") {
-        return filterFns.equals;
-      }
-      if (value !== null && typeof value === "object") {
-        return filterFns.equals;
-      }
-      if (Array.isArray(value)) {
-        return filterFns.arrIncludes;
-      }
-      return filterFns.weakEquals;
-    };
-    column.getFilterFn = () => {
-      var _table$options$filter, _table$options$filter2;
-      return isFunction(column.columnDef.filterFn) ? column.columnDef.filterFn : column.columnDef.filterFn === "auto" ? column.getAutoFilterFn() : (
-        // @ts-ignore
-        (_table$options$filter = (_table$options$filter2 = table.options.filterFns) == null ? void 0 : _table$options$filter2[column.columnDef.filterFn]) != null ? _table$options$filter : filterFns[column.columnDef.filterFn]
-      );
-    };
-    column.getCanFilter = () => {
-      var _column$columnDef$ena, _table$options$enable, _table$options$enable2;
-      return ((_column$columnDef$ena = column.columnDef.enableColumnFilter) != null ? _column$columnDef$ena : true) && ((_table$options$enable = table.options.enableColumnFilters) != null ? _table$options$enable : true) && ((_table$options$enable2 = table.options.enableFilters) != null ? _table$options$enable2 : true) && !!column.accessorFn;
-    };
-    column.getIsFiltered = () => column.getFilterIndex() > -1;
-    column.getFilterValue = () => {
-      var _table$getState$colum;
-      return (_table$getState$colum = table.getState().columnFilters) == null || (_table$getState$colum = _table$getState$colum.find((d) => d.id === column.id)) == null ? void 0 : _table$getState$colum.value;
-    };
-    column.getFilterIndex = () => {
-      var _table$getState$colum2, _table$getState$colum3;
-      return (_table$getState$colum2 = (_table$getState$colum3 = table.getState().columnFilters) == null ? void 0 : _table$getState$colum3.findIndex((d) => d.id === column.id)) != null ? _table$getState$colum2 : -1;
-    };
-    column.setFilterValue = (value) => {
-      table.setColumnFilters((old) => {
-        const filterFn = column.getFilterFn();
-        const previousFilter = old == null ? void 0 : old.find((d) => d.id === column.id);
-        const newFilter = functionalUpdate(value, previousFilter ? previousFilter.value : void 0);
-        if (shouldAutoRemoveFilter(filterFn, newFilter, column)) {
-          var _old$filter;
-          return (_old$filter = old == null ? void 0 : old.filter((d) => d.id !== column.id)) != null ? _old$filter : [];
-        }
-        const newFilterObj = {
-          id: column.id,
-          value: newFilter
-        };
-        if (previousFilter) {
-          var _old$map;
-          return (_old$map = old == null ? void 0 : old.map((d) => {
-            if (d.id === column.id) {
-              return newFilterObj;
-            }
-            return d;
-          })) != null ? _old$map : [];
-        }
-        if (old != null && old.length) {
-          return [...old, newFilterObj];
-        }
-        return [newFilterObj];
-      });
-    };
-  },
-  createRow: (row, _table) => {
-    row.columnFilters = {};
-    row.columnFiltersMeta = {};
-  },
-  createTable: (table) => {
-    table.setColumnFilters = (updater) => {
-      const leafColumns = table.getAllLeafColumns();
-      const updateFn = (old) => {
-        var _functionalUpdate;
-        return (_functionalUpdate = functionalUpdate(updater, old)) == null ? void 0 : _functionalUpdate.filter((filter) => {
-          const column = leafColumns.find((d) => d.id === filter.id);
-          if (column) {
-            const filterFn = column.getFilterFn();
-            if (shouldAutoRemoveFilter(filterFn, filter.value, column)) {
-              return false;
-            }
-          }
-          return true;
-        });
-      };
-      table.options.onColumnFiltersChange == null || table.options.onColumnFiltersChange(updateFn);
-    };
-    table.resetColumnFilters = (defaultState) => {
-      var _table$initialState$c, _table$initialState;
-      table.setColumnFilters(defaultState ? [] : (_table$initialState$c = (_table$initialState = table.initialState) == null ? void 0 : _table$initialState.columnFilters) != null ? _table$initialState$c : []);
-    };
-    table.getPreFilteredRowModel = () => table.getCoreRowModel();
-    table.getFilteredRowModel = () => {
-      if (!table._getFilteredRowModel && table.options.getFilteredRowModel) {
-        table._getFilteredRowModel = table.options.getFilteredRowModel(table);
-      }
-      if (table.options.manualFiltering || !table._getFilteredRowModel) {
-        return table.getPreFilteredRowModel();
-      }
-      return table._getFilteredRowModel();
-    };
-  }
-};
-function shouldAutoRemoveFilter(filterFn, value, column) {
-  return (filterFn && filterFn.autoRemove ? filterFn.autoRemove(value, column) : false) || typeof value === "undefined" || typeof value === "string" && !value;
-}
-const sum = (columnId, _leafRows, childRows) => {
-  return childRows.reduce((sum2, next) => {
-    const nextValue = next.getValue(columnId);
-    return sum2 + (typeof nextValue === "number" ? nextValue : 0);
-  }, 0);
-};
-const min = (columnId, _leafRows, childRows) => {
-  let min2;
-  childRows.forEach((row) => {
-    const value = row.getValue(columnId);
-    if (value != null && (min2 > value || min2 === void 0 && value >= value)) {
-      min2 = value;
-    }
-  });
-  return min2;
-};
-const max = (columnId, _leafRows, childRows) => {
-  let max2;
-  childRows.forEach((row) => {
-    const value = row.getValue(columnId);
-    if (value != null && (max2 < value || max2 === void 0 && value >= value)) {
-      max2 = value;
-    }
-  });
-  return max2;
-};
-const extent = (columnId, _leafRows, childRows) => {
-  let min2;
-  let max2;
-  childRows.forEach((row) => {
-    const value = row.getValue(columnId);
-    if (value != null) {
-      if (min2 === void 0) {
-        if (value >= value) min2 = max2 = value;
-      } else {
-        if (min2 > value) min2 = value;
-        if (max2 < value) max2 = value;
-      }
-    }
-  });
-  return [min2, max2];
-};
-const mean = (columnId, leafRows) => {
-  let count2 = 0;
-  let sum2 = 0;
-  leafRows.forEach((row) => {
-    let value = row.getValue(columnId);
-    if (value != null && (value = +value) >= value) {
-      ++count2, sum2 += value;
-    }
-  });
-  if (count2) return sum2 / count2;
-  return;
-};
-const median = (columnId, leafRows) => {
-  if (!leafRows.length) {
-    return;
-  }
-  const values = leafRows.map((row) => row.getValue(columnId));
-  if (!isNumberArray(values)) {
-    return;
-  }
-  if (values.length === 1) {
-    return values[0];
-  }
-  const mid = Math.floor(values.length / 2);
-  const nums = values.sort((a, b) => a - b);
-  return values.length % 2 !== 0 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
-};
-const unique = (columnId, leafRows) => {
-  return Array.from(new Set(leafRows.map((d) => d.getValue(columnId))).values());
-};
-const uniqueCount = (columnId, leafRows) => {
-  return new Set(leafRows.map((d) => d.getValue(columnId))).size;
-};
-const count = (_columnId, leafRows) => {
-  return leafRows.length;
-};
-const aggregationFns = {
-  sum,
-  min,
-  max,
-  extent,
-  mean,
-  median,
-  unique,
-  uniqueCount,
-  count
-};
-const ColumnGrouping = {
-  getDefaultColumnDef: () => {
-    return {
-      aggregatedCell: (props) => {
-        var _toString, _props$getValue;
-        return (_toString = (_props$getValue = props.getValue()) == null || _props$getValue.toString == null ? void 0 : _props$getValue.toString()) != null ? _toString : null;
-      },
-      aggregationFn: "auto"
-    };
-  },
-  getInitialState: (state) => {
-    return {
-      grouping: [],
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onGroupingChange: makeStateUpdater("grouping", table),
-      groupedColumnMode: "reorder"
-    };
-  },
-  createColumn: (column, table) => {
-    column.toggleGrouping = () => {
-      table.setGrouping((old) => {
-        if (old != null && old.includes(column.id)) {
-          return old.filter((d) => d !== column.id);
-        }
-        return [...old != null ? old : [], column.id];
-      });
-    };
-    column.getCanGroup = () => {
-      var _column$columnDef$ena, _table$options$enable;
-      return ((_column$columnDef$ena = column.columnDef.enableGrouping) != null ? _column$columnDef$ena : true) && ((_table$options$enable = table.options.enableGrouping) != null ? _table$options$enable : true) && (!!column.accessorFn || !!column.columnDef.getGroupingValue);
-    };
-    column.getIsGrouped = () => {
-      var _table$getState$group;
-      return (_table$getState$group = table.getState().grouping) == null ? void 0 : _table$getState$group.includes(column.id);
-    };
-    column.getGroupedIndex = () => {
-      var _table$getState$group2;
-      return (_table$getState$group2 = table.getState().grouping) == null ? void 0 : _table$getState$group2.indexOf(column.id);
-    };
-    column.getToggleGroupingHandler = () => {
-      const canGroup = column.getCanGroup();
-      return () => {
-        if (!canGroup) return;
-        column.toggleGrouping();
-      };
-    };
-    column.getAutoAggregationFn = () => {
-      const firstRow = table.getCoreRowModel().flatRows[0];
-      const value = firstRow == null ? void 0 : firstRow.getValue(column.id);
-      if (typeof value === "number") {
-        return aggregationFns.sum;
-      }
-      if (Object.prototype.toString.call(value) === "[object Date]") {
-        return aggregationFns.extent;
-      }
-    };
-    column.getAggregationFn = () => {
-      var _table$options$aggreg, _table$options$aggreg2;
-      if (!column) {
-        throw new Error();
-      }
-      return isFunction(column.columnDef.aggregationFn) ? column.columnDef.aggregationFn : column.columnDef.aggregationFn === "auto" ? column.getAutoAggregationFn() : (_table$options$aggreg = (_table$options$aggreg2 = table.options.aggregationFns) == null ? void 0 : _table$options$aggreg2[column.columnDef.aggregationFn]) != null ? _table$options$aggreg : aggregationFns[column.columnDef.aggregationFn];
-    };
-  },
-  createTable: (table) => {
-    table.setGrouping = (updater) => table.options.onGroupingChange == null ? void 0 : table.options.onGroupingChange(updater);
-    table.resetGrouping = (defaultState) => {
-      var _table$initialState$g, _table$initialState;
-      table.setGrouping(defaultState ? [] : (_table$initialState$g = (_table$initialState = table.initialState) == null ? void 0 : _table$initialState.grouping) != null ? _table$initialState$g : []);
-    };
-    table.getPreGroupedRowModel = () => table.getFilteredRowModel();
-    table.getGroupedRowModel = () => {
-      if (!table._getGroupedRowModel && table.options.getGroupedRowModel) {
-        table._getGroupedRowModel = table.options.getGroupedRowModel(table);
-      }
-      if (table.options.manualGrouping || !table._getGroupedRowModel) {
-        return table.getPreGroupedRowModel();
-      }
-      return table._getGroupedRowModel();
-    };
-  },
-  createRow: (row, table) => {
-    row.getIsGrouped = () => !!row.groupingColumnId;
-    row.getGroupingValue = (columnId) => {
-      if (row._groupingValuesCache.hasOwnProperty(columnId)) {
-        return row._groupingValuesCache[columnId];
-      }
-      const column = table.getColumn(columnId);
-      if (!(column != null && column.columnDef.getGroupingValue)) {
-        return row.getValue(columnId);
-      }
-      row._groupingValuesCache[columnId] = column.columnDef.getGroupingValue(row.original);
-      return row._groupingValuesCache[columnId];
-    };
-    row._groupingValuesCache = {};
-  },
-  createCell: (cell, column, row, table) => {
-    cell.getIsGrouped = () => column.getIsGrouped() && column.id === row.groupingColumnId;
-    cell.getIsPlaceholder = () => !cell.getIsGrouped() && column.getIsGrouped();
-    cell.getIsAggregated = () => {
-      var _row$subRows;
-      return !cell.getIsGrouped() && !cell.getIsPlaceholder() && !!((_row$subRows = row.subRows) != null && _row$subRows.length);
-    };
-  }
-};
-function orderColumns(leafColumns, grouping, groupedColumnMode) {
-  if (!(grouping != null && grouping.length) || !groupedColumnMode) {
-    return leafColumns;
-  }
-  const nonGroupingColumns = leafColumns.filter((col2) => !grouping.includes(col2.id));
-  if (groupedColumnMode === "remove") {
-    return nonGroupingColumns;
-  }
-  const groupingColumns = grouping.map((g) => leafColumns.find((col2) => col2.id === g)).filter(Boolean);
-  return [...groupingColumns, ...nonGroupingColumns];
-}
-const ColumnOrdering = {
-  getInitialState: (state) => {
-    return {
-      columnOrder: [],
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onColumnOrderChange: makeStateUpdater("columnOrder", table)
-    };
-  },
-  createColumn: (column, table) => {
-    column.getIndex = memo((position) => [_getVisibleLeafColumns(table, position)], (columns) => columns.findIndex((d) => d.id === column.id), getMemoOptions(table.options, "debugColumns"));
-    column.getIsFirstColumn = (position) => {
-      var _columns$;
-      const columns = _getVisibleLeafColumns(table, position);
-      return ((_columns$ = columns[0]) == null ? void 0 : _columns$.id) === column.id;
-    };
-    column.getIsLastColumn = (position) => {
-      var _columns;
-      const columns = _getVisibleLeafColumns(table, position);
-      return ((_columns = columns[columns.length - 1]) == null ? void 0 : _columns.id) === column.id;
-    };
-  },
-  createTable: (table) => {
-    table.setColumnOrder = (updater) => table.options.onColumnOrderChange == null ? void 0 : table.options.onColumnOrderChange(updater);
-    table.resetColumnOrder = (defaultState) => {
-      var _table$initialState$c;
-      table.setColumnOrder(defaultState ? [] : (_table$initialState$c = table.initialState.columnOrder) != null ? _table$initialState$c : []);
-    };
-    table._getOrderColumnsFn = memo(() => [table.getState().columnOrder, table.getState().grouping, table.options.groupedColumnMode], (columnOrder, grouping, groupedColumnMode) => (columns) => {
-      let orderedColumns = [];
-      if (!(columnOrder != null && columnOrder.length)) {
-        orderedColumns = columns;
-      } else {
-        const columnOrderCopy = [...columnOrder];
-        const columnsCopy = [...columns];
-        while (columnsCopy.length && columnOrderCopy.length) {
-          const targetColumnId = columnOrderCopy.shift();
-          const foundIndex = columnsCopy.findIndex((d) => d.id === targetColumnId);
-          if (foundIndex > -1) {
-            orderedColumns.push(columnsCopy.splice(foundIndex, 1)[0]);
-          }
-        }
-        orderedColumns = [...orderedColumns, ...columnsCopy];
-      }
-      return orderColumns(orderedColumns, grouping, groupedColumnMode);
-    }, getMemoOptions(table.options, "debugTable"));
-  }
-};
-const getDefaultColumnPinningState = () => ({
-  left: [],
-  right: []
+const emptyMetadata = () => ({
+  title: "",
+  company: "",
+  password: "",
+  tags: [],
+  description: "",
+  rawText: "",
+  extra: {}
 });
-const ColumnPinning = {
-  getInitialState: (state) => {
-    return {
-      columnPinning: getDefaultColumnPinningState(),
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onColumnPinningChange: makeStateUpdater("columnPinning", table)
-    };
-  },
-  createColumn: (column, table) => {
-    column.pin = (position) => {
-      const columnIds = column.getLeafColumns().map((d) => d.id).filter(Boolean);
-      table.setColumnPinning((old) => {
-        var _old$left3, _old$right3;
-        if (position === "right") {
-          var _old$left, _old$right;
-          return {
-            left: ((_old$left = old == null ? void 0 : old.left) != null ? _old$left : []).filter((d) => !(columnIds != null && columnIds.includes(d))),
-            right: [...((_old$right = old == null ? void 0 : old.right) != null ? _old$right : []).filter((d) => !(columnIds != null && columnIds.includes(d))), ...columnIds]
-          };
-        }
-        if (position === "left") {
-          var _old$left2, _old$right2;
-          return {
-            left: [...((_old$left2 = old == null ? void 0 : old.left) != null ? _old$left2 : []).filter((d) => !(columnIds != null && columnIds.includes(d))), ...columnIds],
-            right: ((_old$right2 = old == null ? void 0 : old.right) != null ? _old$right2 : []).filter((d) => !(columnIds != null && columnIds.includes(d)))
-          };
-        }
-        return {
-          left: ((_old$left3 = old == null ? void 0 : old.left) != null ? _old$left3 : []).filter((d) => !(columnIds != null && columnIds.includes(d))),
-          right: ((_old$right3 = old == null ? void 0 : old.right) != null ? _old$right3 : []).filter((d) => !(columnIds != null && columnIds.includes(d)))
-        };
-      });
-    };
-    column.getCanPin = () => {
-      const leafColumns = column.getLeafColumns();
-      return leafColumns.some((d) => {
-        var _d$columnDef$enablePi, _ref, _table$options$enable;
-        return ((_d$columnDef$enablePi = d.columnDef.enablePinning) != null ? _d$columnDef$enablePi : true) && ((_ref = (_table$options$enable = table.options.enableColumnPinning) != null ? _table$options$enable : table.options.enablePinning) != null ? _ref : true);
-      });
-    };
-    column.getIsPinned = () => {
-      const leafColumnIds = column.getLeafColumns().map((d) => d.id);
-      const {
-        left,
-        right
-      } = table.getState().columnPinning;
-      const isLeft = leafColumnIds.some((d) => left == null ? void 0 : left.includes(d));
-      const isRight = leafColumnIds.some((d) => right == null ? void 0 : right.includes(d));
-      return isLeft ? "left" : isRight ? "right" : false;
-    };
-    column.getPinnedIndex = () => {
-      var _table$getState$colum, _table$getState$colum2;
-      const position = column.getIsPinned();
-      return position ? (_table$getState$colum = (_table$getState$colum2 = table.getState().columnPinning) == null || (_table$getState$colum2 = _table$getState$colum2[position]) == null ? void 0 : _table$getState$colum2.indexOf(column.id)) != null ? _table$getState$colum : -1 : 0;
-    };
-  },
-  createRow: (row, table) => {
-    row.getCenterVisibleCells = memo(() => [row._getAllVisibleCells(), table.getState().columnPinning.left, table.getState().columnPinning.right], (allCells, left, right) => {
-      const leftAndRight = [...left != null ? left : [], ...right != null ? right : []];
-      return allCells.filter((d) => !leftAndRight.includes(d.column.id));
-    }, getMemoOptions(table.options, "debugRows"));
-    row.getLeftVisibleCells = memo(() => [row._getAllVisibleCells(), table.getState().columnPinning.left], (allCells, left) => {
-      const cells = (left != null ? left : []).map((columnId) => allCells.find((cell) => cell.column.id === columnId)).filter(Boolean).map((d) => ({
-        ...d,
-        position: "left"
-      }));
-      return cells;
-    }, getMemoOptions(table.options, "debugRows"));
-    row.getRightVisibleCells = memo(() => [row._getAllVisibleCells(), table.getState().columnPinning.right], (allCells, right) => {
-      const cells = (right != null ? right : []).map((columnId) => allCells.find((cell) => cell.column.id === columnId)).filter(Boolean).map((d) => ({
-        ...d,
-        position: "right"
-      }));
-      return cells;
-    }, getMemoOptions(table.options, "debugRows"));
-  },
-  createTable: (table) => {
-    table.setColumnPinning = (updater) => table.options.onColumnPinningChange == null ? void 0 : table.options.onColumnPinningChange(updater);
-    table.resetColumnPinning = (defaultState) => {
-      var _table$initialState$c, _table$initialState;
-      return table.setColumnPinning(defaultState ? getDefaultColumnPinningState() : (_table$initialState$c = (_table$initialState = table.initialState) == null ? void 0 : _table$initialState.columnPinning) != null ? _table$initialState$c : getDefaultColumnPinningState());
-    };
-    table.getIsSomeColumnsPinned = (position) => {
-      var _pinningState$positio;
-      const pinningState = table.getState().columnPinning;
-      if (!position) {
-        var _pinningState$left, _pinningState$right;
-        return Boolean(((_pinningState$left = pinningState.left) == null ? void 0 : _pinningState$left.length) || ((_pinningState$right = pinningState.right) == null ? void 0 : _pinningState$right.length));
-      }
-      return Boolean((_pinningState$positio = pinningState[position]) == null ? void 0 : _pinningState$positio.length);
-    };
-    table.getLeftLeafColumns = memo(() => [table.getAllLeafColumns(), table.getState().columnPinning.left], (allColumns, left) => {
-      return (left != null ? left : []).map((columnId) => allColumns.find((column) => column.id === columnId)).filter(Boolean);
-    }, getMemoOptions(table.options, "debugColumns"));
-    table.getRightLeafColumns = memo(() => [table.getAllLeafColumns(), table.getState().columnPinning.right], (allColumns, right) => {
-      return (right != null ? right : []).map((columnId) => allColumns.find((column) => column.id === columnId)).filter(Boolean);
-    }, getMemoOptions(table.options, "debugColumns"));
-    table.getCenterLeafColumns = memo(() => [table.getAllLeafColumns(), table.getState().columnPinning.left, table.getState().columnPinning.right], (allColumns, left, right) => {
-      const leftAndRight = [...left != null ? left : [], ...right != null ? right : []];
-      return allColumns.filter((d) => !leftAndRight.includes(d.id));
-    }, getMemoOptions(table.options, "debugColumns"));
-  }
-};
-function safelyAccessDocument(_document) {
-  return _document || (typeof document !== "undefined" ? document : null);
+function mergeCandidate(current, candidate) {
+  const next = {
+    ...current,
+    tags: [...current.tags],
+    extra: {
+      ...current.extra
+    }
+  };
+  for (const key of ["title", "company", "password", "description"]) if (!current[key] && candidate.metadata[key]) next[key] = candidate.metadata[key];
+  if (!current.tags.length && candidate.metadata.tags) next.tags = candidate.metadata.tags;
+  for (const [k2, v2] of Object.entries(candidate.metadata.extra || {})) if (!Object.hasOwn(next.extra, k2)) Object.defineProperty(next.extra, k2, {
+    value: v2,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+  return next;
 }
-const defaultColumnSizing = {
-  size: 150,
-  minSize: 20,
-  maxSize: Number.MAX_SAFE_INTEGER
-};
-const getDefaultColumnSizingInfoState = () => ({
-  startOffset: null,
-  startSize: null,
-  deltaOffset: null,
-  deltaPercentage: null,
-  isResizingColumn: false,
-  columnSizingStart: []
-});
-const ColumnSizing = {
-  getDefaultColumnDef: () => {
-    return defaultColumnSizing;
-  },
-  getInitialState: (state) => {
-    return {
-      columnSizing: {},
-      columnSizingInfo: getDefaultColumnSizingInfoState(),
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      columnResizeMode: "onEnd",
-      columnResizeDirection: "ltr",
-      onColumnSizingChange: makeStateUpdater("columnSizing", table),
-      onColumnSizingInfoChange: makeStateUpdater("columnSizingInfo", table)
-    };
-  },
-  createColumn: (column, table) => {
-    column.getSize = () => {
-      var _column$columnDef$min, _ref, _column$columnDef$max;
-      const columnSize = table.getState().columnSizing[column.id];
-      return Math.min(Math.max((_column$columnDef$min = column.columnDef.minSize) != null ? _column$columnDef$min : defaultColumnSizing.minSize, (_ref = columnSize != null ? columnSize : column.columnDef.size) != null ? _ref : defaultColumnSizing.size), (_column$columnDef$max = column.columnDef.maxSize) != null ? _column$columnDef$max : defaultColumnSizing.maxSize);
-    };
-    column.getStart = memo((position) => [position, _getVisibleLeafColumns(table, position), table.getState().columnSizing], (position, columns) => columns.slice(0, column.getIndex(position)).reduce((sum2, column2) => sum2 + column2.getSize(), 0), getMemoOptions(table.options, "debugColumns"));
-    column.getAfter = memo((position) => [position, _getVisibleLeafColumns(table, position), table.getState().columnSizing], (position, columns) => columns.slice(column.getIndex(position) + 1).reduce((sum2, column2) => sum2 + column2.getSize(), 0), getMemoOptions(table.options, "debugColumns"));
-    column.resetSize = () => {
-      table.setColumnSizing((_ref2) => {
-        let {
-          [column.id]: _,
-          ...rest
-        } = _ref2;
-        return rest;
-      });
-    };
-    column.getCanResize = () => {
-      var _column$columnDef$ena, _table$options$enable;
-      return ((_column$columnDef$ena = column.columnDef.enableResizing) != null ? _column$columnDef$ena : true) && ((_table$options$enable = table.options.enableColumnResizing) != null ? _table$options$enable : true);
-    };
-    column.getIsResizing = () => {
-      return table.getState().columnSizingInfo.isResizingColumn === column.id;
-    };
-  },
-  createHeader: (header, table) => {
-    header.getSize = () => {
-      let sum2 = 0;
-      const recurse = (header2) => {
-        if (header2.subHeaders.length) {
-          header2.subHeaders.forEach(recurse);
-        } else {
-          var _header$column$getSiz;
-          sum2 += (_header$column$getSiz = header2.column.getSize()) != null ? _header$column$getSiz : 0;
-        }
-      };
-      recurse(header);
-      return sum2;
-    };
-    header.getStart = () => {
-      if (header.index > 0) {
-        const prevSiblingHeader = header.headerGroup.headers[header.index - 1];
-        return prevSiblingHeader.getStart() + prevSiblingHeader.getSize();
-      }
-      return 0;
-    };
-    header.getResizeHandler = (_contextDocument) => {
-      const column = table.getColumn(header.column.id);
-      const canResize = column == null ? void 0 : column.getCanResize();
-      return (e) => {
-        if (!column || !canResize) {
-          return;
-        }
-        e.persist == null || e.persist();
-        if (isTouchStartEvent(e)) {
-          if (e.touches && e.touches.length > 1) {
-            return;
-          }
-        }
-        const startSize = header.getSize();
-        const columnSizingStart = header ? header.getLeafHeaders().map((d) => [d.column.id, d.column.getSize()]) : [[column.id, column.getSize()]];
-        const clientX = isTouchStartEvent(e) ? Math.round(e.touches[0].clientX) : e.clientX;
-        const newColumnSizing = {};
-        const updateOffset = (eventType, clientXPos) => {
-          if (typeof clientXPos !== "number") {
-            return;
-          }
-          table.setColumnSizingInfo((old) => {
-            var _old$startOffset, _old$startSize;
-            const deltaDirection = table.options.columnResizeDirection === "rtl" ? -1 : 1;
-            const deltaOffset = (clientXPos - ((_old$startOffset = old == null ? void 0 : old.startOffset) != null ? _old$startOffset : 0)) * deltaDirection;
-            const deltaPercentage = Math.max(deltaOffset / ((_old$startSize = old == null ? void 0 : old.startSize) != null ? _old$startSize : 0), -0.999999);
-            old.columnSizingStart.forEach((_ref3) => {
-              let [columnId, headerSize] = _ref3;
-              newColumnSizing[columnId] = Math.round(Math.max(headerSize + headerSize * deltaPercentage, 0) * 100) / 100;
-            });
-            return {
-              ...old,
-              deltaOffset,
-              deltaPercentage
-            };
-          });
-          if (table.options.columnResizeMode === "onChange" || eventType === "end") {
-            table.setColumnSizing((old) => ({
-              ...old,
-              ...newColumnSizing
-            }));
-          }
-        };
-        const onMove = (clientXPos) => updateOffset("move", clientXPos);
-        const onEnd = (clientXPos) => {
-          updateOffset("end", clientXPos);
-          table.setColumnSizingInfo((old) => ({
-            ...old,
-            isResizingColumn: false,
-            startOffset: null,
-            startSize: null,
-            deltaOffset: null,
-            deltaPercentage: null,
-            columnSizingStart: []
-          }));
-        };
-        const contextDocument = safelyAccessDocument(_contextDocument);
-        const mouseEvents = {
-          moveHandler: (e2) => onMove(e2.clientX),
-          upHandler: (e2) => {
-            contextDocument == null || contextDocument.removeEventListener("mousemove", mouseEvents.moveHandler);
-            contextDocument == null || contextDocument.removeEventListener("mouseup", mouseEvents.upHandler);
-            onEnd(e2.clientX);
-          }
-        };
-        const touchEvents = {
-          moveHandler: (e2) => {
-            if (e2.cancelable) {
-              e2.preventDefault();
-              e2.stopPropagation();
-            }
-            onMove(e2.touches[0].clientX);
-            return false;
-          },
-          upHandler: (e2) => {
-            var _e$touches$;
-            contextDocument == null || contextDocument.removeEventListener("touchmove", touchEvents.moveHandler);
-            contextDocument == null || contextDocument.removeEventListener("touchend", touchEvents.upHandler);
-            if (e2.cancelable) {
-              e2.preventDefault();
-              e2.stopPropagation();
-            }
-            onEnd((_e$touches$ = e2.touches[0]) == null ? void 0 : _e$touches$.clientX);
-          }
-        };
-        const passiveIfSupported = passiveEventSupported() ? {
-          passive: false
-        } : false;
-        if (isTouchStartEvent(e)) {
-          contextDocument == null || contextDocument.addEventListener("touchmove", touchEvents.moveHandler, passiveIfSupported);
-          contextDocument == null || contextDocument.addEventListener("touchend", touchEvents.upHandler, passiveIfSupported);
-        } else {
-          contextDocument == null || contextDocument.addEventListener("mousemove", mouseEvents.moveHandler, passiveIfSupported);
-          contextDocument == null || contextDocument.addEventListener("mouseup", mouseEvents.upHandler, passiveIfSupported);
-        }
-        table.setColumnSizingInfo((old) => ({
-          ...old,
-          startOffset: clientX,
-          startSize,
-          deltaOffset: 0,
-          deltaPercentage: 0,
-          columnSizingStart,
-          isResizingColumn: column.id
-        }));
-      };
-    };
-  },
-  createTable: (table) => {
-    table.setColumnSizing = (updater) => table.options.onColumnSizingChange == null ? void 0 : table.options.onColumnSizingChange(updater);
-    table.setColumnSizingInfo = (updater) => table.options.onColumnSizingInfoChange == null ? void 0 : table.options.onColumnSizingInfoChange(updater);
-    table.resetColumnSizing = (defaultState) => {
-      var _table$initialState$c;
-      table.setColumnSizing(defaultState ? {} : (_table$initialState$c = table.initialState.columnSizing) != null ? _table$initialState$c : {});
-    };
-    table.resetHeaderSizeInfo = (defaultState) => {
-      var _table$initialState$c2;
-      table.setColumnSizingInfo(defaultState ? getDefaultColumnSizingInfoState() : (_table$initialState$c2 = table.initialState.columnSizingInfo) != null ? _table$initialState$c2 : getDefaultColumnSizingInfoState());
-    };
-    table.getTotalSize = () => {
-      var _table$getHeaderGroup, _table$getHeaderGroup2;
-      return (_table$getHeaderGroup = (_table$getHeaderGroup2 = table.getHeaderGroups()[0]) == null ? void 0 : _table$getHeaderGroup2.headers.reduce((sum2, header) => {
-        return sum2 + header.getSize();
-      }, 0)) != null ? _table$getHeaderGroup : 0;
-    };
-    table.getLeftTotalSize = () => {
-      var _table$getLeftHeaderG, _table$getLeftHeaderG2;
-      return (_table$getLeftHeaderG = (_table$getLeftHeaderG2 = table.getLeftHeaderGroups()[0]) == null ? void 0 : _table$getLeftHeaderG2.headers.reduce((sum2, header) => {
-        return sum2 + header.getSize();
-      }, 0)) != null ? _table$getLeftHeaderG : 0;
-    };
-    table.getCenterTotalSize = () => {
-      var _table$getCenterHeade, _table$getCenterHeade2;
-      return (_table$getCenterHeade = (_table$getCenterHeade2 = table.getCenterHeaderGroups()[0]) == null ? void 0 : _table$getCenterHeade2.headers.reduce((sum2, header) => {
-        return sum2 + header.getSize();
-      }, 0)) != null ? _table$getCenterHeade : 0;
-    };
-    table.getRightTotalSize = () => {
-      var _table$getRightHeader, _table$getRightHeader2;
-      return (_table$getRightHeader = (_table$getRightHeader2 = table.getRightHeaderGroups()[0]) == null ? void 0 : _table$getRightHeader2.headers.reduce((sum2, header) => {
-        return sum2 + header.getSize();
-      }, 0)) != null ? _table$getRightHeader : 0;
-    };
-  }
-};
-let passiveSupported = null;
-function passiveEventSupported() {
-  if (typeof passiveSupported === "boolean") return passiveSupported;
-  let supported = false;
+function makeDraft(value = emptyMetadata()) {
+  return {
+    value,
+    extraText: JSON.stringify(value.extra, null, 2),
+    tagsText: value.tags.join(", ")
+  };
+}
+function readDraft(draft) {
+  let extra;
   try {
-    const options = {
-      get passive() {
-        supported = true;
-        return false;
-      }
-    };
-    const noop2 = () => {
-    };
-    window.addEventListener("test", noop2, options);
-    window.removeEventListener("test", noop2);
-  } catch (err) {
-    supported = false;
+    extra = JSON.parse(draft.extraText);
+  } catch {
+    throw new Error("扩展信息不是有效 JSON，请修正后保存");
   }
-  passiveSupported = supported;
-  return passiveSupported;
-}
-function isTouchStartEvent(e) {
-  return e.type === "touchstart";
-}
-const ColumnVisibility = {
-  getInitialState: (state) => {
-    return {
-      columnVisibility: {},
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onColumnVisibilityChange: makeStateUpdater("columnVisibility", table)
-    };
-  },
-  createColumn: (column, table) => {
-    column.toggleVisibility = (value) => {
-      if (column.getCanHide()) {
-        table.setColumnVisibility((old) => ({
-          ...old,
-          [column.id]: value != null ? value : !column.getIsVisible()
-        }));
-      }
-    };
-    column.getIsVisible = () => {
-      var _ref, _table$getState$colum;
-      const childColumns = column.columns;
-      return (_ref = childColumns.length ? childColumns.some((c) => c.getIsVisible()) : (_table$getState$colum = table.getState().columnVisibility) == null ? void 0 : _table$getState$colum[column.id]) != null ? _ref : true;
-    };
-    column.getCanHide = () => {
-      var _column$columnDef$ena, _table$options$enable;
-      return ((_column$columnDef$ena = column.columnDef.enableHiding) != null ? _column$columnDef$ena : true) && ((_table$options$enable = table.options.enableHiding) != null ? _table$options$enable : true);
-    };
-    column.getToggleVisibilityHandler = () => {
-      return (e) => {
-        column.toggleVisibility == null || column.toggleVisibility(e.target.checked);
-      };
-    };
-  },
-  createRow: (row, table) => {
-    row._getAllVisibleCells = memo(() => [row.getAllCells(), table.getState().columnVisibility], (cells) => {
-      return cells.filter((cell) => cell.column.getIsVisible());
-    }, getMemoOptions(table.options, "debugRows"));
-    row.getVisibleCells = memo(() => [row.getLeftVisibleCells(), row.getCenterVisibleCells(), row.getRightVisibleCells()], (left, center, right) => [...left, ...center, ...right], getMemoOptions(table.options, "debugRows"));
-  },
-  createTable: (table) => {
-    const makeVisibleColumnsMethod = (key, getColumns) => {
-      return memo(() => [getColumns(), getColumns().filter((d) => d.getIsVisible()).map((d) => d.id).join("_")], (columns) => {
-        return columns.filter((d) => d.getIsVisible == null ? void 0 : d.getIsVisible());
-      }, getMemoOptions(table.options, "debugColumns"));
-    };
-    table.getVisibleFlatColumns = makeVisibleColumnsMethod("getVisibleFlatColumns", () => table.getAllFlatColumns());
-    table.getVisibleLeafColumns = makeVisibleColumnsMethod("getVisibleLeafColumns", () => table.getAllLeafColumns());
-    table.getLeftVisibleLeafColumns = makeVisibleColumnsMethod("getLeftVisibleLeafColumns", () => table.getLeftLeafColumns());
-    table.getRightVisibleLeafColumns = makeVisibleColumnsMethod("getRightVisibleLeafColumns", () => table.getRightLeafColumns());
-    table.getCenterVisibleLeafColumns = makeVisibleColumnsMethod("getCenterVisibleLeafColumns", () => table.getCenterLeafColumns());
-    table.setColumnVisibility = (updater) => table.options.onColumnVisibilityChange == null ? void 0 : table.options.onColumnVisibilityChange(updater);
-    table.resetColumnVisibility = (defaultState) => {
-      var _table$initialState$c;
-      table.setColumnVisibility(defaultState ? {} : (_table$initialState$c = table.initialState.columnVisibility) != null ? _table$initialState$c : {});
-    };
-    table.toggleAllColumnsVisible = (value) => {
-      var _value;
-      value = (_value = value) != null ? _value : !table.getIsAllColumnsVisible();
-      table.setColumnVisibility(table.getAllLeafColumns().reduce((obj, column) => ({
-        ...obj,
-        [column.id]: !value ? !(column.getCanHide != null && column.getCanHide()) : value
-      }), {}));
-    };
-    table.getIsAllColumnsVisible = () => !table.getAllLeafColumns().some((column) => !(column.getIsVisible != null && column.getIsVisible()));
-    table.getIsSomeColumnsVisible = () => table.getAllLeafColumns().some((column) => column.getIsVisible == null ? void 0 : column.getIsVisible());
-    table.getToggleAllColumnsVisibilityHandler = () => {
-      return (e) => {
-        var _target;
-        table.toggleAllColumnsVisible((_target = e.target) == null ? void 0 : _target.checked);
-      };
-    };
-  }
-};
-function _getVisibleLeafColumns(table, position) {
-  return !position ? table.getVisibleLeafColumns() : position === "center" ? table.getCenterVisibleLeafColumns() : position === "left" ? table.getLeftVisibleLeafColumns() : table.getRightVisibleLeafColumns();
-}
-const GlobalFaceting = {
-  createTable: (table) => {
-    table._getGlobalFacetedRowModel = table.options.getFacetedRowModel && table.options.getFacetedRowModel(table, "__global__");
-    table.getGlobalFacetedRowModel = () => {
-      if (table.options.manualFiltering || !table._getGlobalFacetedRowModel) {
-        return table.getPreFilteredRowModel();
-      }
-      return table._getGlobalFacetedRowModel();
-    };
-    table._getGlobalFacetedUniqueValues = table.options.getFacetedUniqueValues && table.options.getFacetedUniqueValues(table, "__global__");
-    table.getGlobalFacetedUniqueValues = () => {
-      if (!table._getGlobalFacetedUniqueValues) {
-        return /* @__PURE__ */ new Map();
-      }
-      return table._getGlobalFacetedUniqueValues();
-    };
-    table._getGlobalFacetedMinMaxValues = table.options.getFacetedMinMaxValues && table.options.getFacetedMinMaxValues(table, "__global__");
-    table.getGlobalFacetedMinMaxValues = () => {
-      if (!table._getGlobalFacetedMinMaxValues) {
-        return;
-      }
-      return table._getGlobalFacetedMinMaxValues();
-    };
-  }
-};
-const GlobalFiltering = {
-  getInitialState: (state) => {
-    return {
-      globalFilter: void 0,
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onGlobalFilterChange: makeStateUpdater("globalFilter", table),
-      globalFilterFn: "auto",
-      getColumnCanGlobalFilter: (column) => {
-        var _table$getCoreRowMode;
-        const value = (_table$getCoreRowMode = table.getCoreRowModel().flatRows[0]) == null || (_table$getCoreRowMode = _table$getCoreRowMode._getAllCellsByColumnId()[column.id]) == null ? void 0 : _table$getCoreRowMode.getValue();
-        return typeof value === "string" || typeof value === "number";
-      }
-    };
-  },
-  createColumn: (column, table) => {
-    column.getCanGlobalFilter = () => {
-      var _column$columnDef$ena, _table$options$enable, _table$options$enable2, _table$options$getCol;
-      return ((_column$columnDef$ena = column.columnDef.enableGlobalFilter) != null ? _column$columnDef$ena : true) && ((_table$options$enable = table.options.enableGlobalFilter) != null ? _table$options$enable : true) && ((_table$options$enable2 = table.options.enableFilters) != null ? _table$options$enable2 : true) && ((_table$options$getCol = table.options.getColumnCanGlobalFilter == null ? void 0 : table.options.getColumnCanGlobalFilter(column)) != null ? _table$options$getCol : true) && !!column.accessorFn;
-    };
-  },
-  createTable: (table) => {
-    table.getGlobalAutoFilterFn = () => {
-      return filterFns.includesString;
-    };
-    table.getGlobalFilterFn = () => {
-      var _table$options$filter, _table$options$filter2;
-      const {
-        globalFilterFn
-      } = table.options;
-      return isFunction(globalFilterFn) ? globalFilterFn : globalFilterFn === "auto" ? table.getGlobalAutoFilterFn() : (_table$options$filter = (_table$options$filter2 = table.options.filterFns) == null ? void 0 : _table$options$filter2[globalFilterFn]) != null ? _table$options$filter : filterFns[globalFilterFn];
-    };
-    table.setGlobalFilter = (updater) => {
-      table.options.onGlobalFilterChange == null || table.options.onGlobalFilterChange(updater);
-    };
-    table.resetGlobalFilter = (defaultState) => {
-      table.setGlobalFilter(defaultState ? void 0 : table.initialState.globalFilter);
-    };
-  }
-};
-const RowExpanding = {
-  getInitialState: (state) => {
-    return {
-      expanded: {},
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onExpandedChange: makeStateUpdater("expanded", table),
-      paginateExpandedRows: true
-    };
-  },
-  createTable: (table) => {
-    let registered = false;
-    let queued = false;
-    table._autoResetExpanded = () => {
-      var _ref, _table$options$autoRe;
-      if (!registered) {
-        table._queue(() => {
-          registered = true;
-        });
-        return;
-      }
-      if ((_ref = (_table$options$autoRe = table.options.autoResetAll) != null ? _table$options$autoRe : table.options.autoResetExpanded) != null ? _ref : !table.options.manualExpanding) {
-        if (queued) return;
-        queued = true;
-        table._queue(() => {
-          table.resetExpanded();
-          queued = false;
-        });
-      }
-    };
-    table.setExpanded = (updater) => table.options.onExpandedChange == null ? void 0 : table.options.onExpandedChange(updater);
-    table.toggleAllRowsExpanded = (expanded) => {
-      if (expanded != null ? expanded : !table.getIsAllRowsExpanded()) {
-        table.setExpanded(true);
-      } else {
-        table.setExpanded({});
-      }
-    };
-    table.resetExpanded = (defaultState) => {
-      var _table$initialState$e, _table$initialState;
-      table.setExpanded(defaultState ? {} : (_table$initialState$e = (_table$initialState = table.initialState) == null ? void 0 : _table$initialState.expanded) != null ? _table$initialState$e : {});
-    };
-    table.getCanSomeRowsExpand = () => {
-      return table.getPrePaginationRowModel().flatRows.some((row) => row.getCanExpand());
-    };
-    table.getToggleAllRowsExpandedHandler = () => {
-      return (e) => {
-        e.persist == null || e.persist();
-        table.toggleAllRowsExpanded();
-      };
-    };
-    table.getIsSomeRowsExpanded = () => {
-      const expanded = table.getState().expanded;
-      return expanded === true || Object.values(expanded).some(Boolean);
-    };
-    table.getIsAllRowsExpanded = () => {
-      const expanded = table.getState().expanded;
-      if (typeof expanded === "boolean") {
-        return expanded === true;
-      }
-      if (!Object.keys(expanded).length) {
-        return false;
-      }
-      if (table.getRowModel().flatRows.some((row) => !row.getIsExpanded())) {
-        return false;
-      }
-      return true;
-    };
-    table.getExpandedDepth = () => {
-      let maxDepth = 0;
-      const rowIds = table.getState().expanded === true ? Object.keys(table.getRowModel().rowsById) : Object.keys(table.getState().expanded);
-      rowIds.forEach((id2) => {
-        const splitId = id2.split(".");
-        maxDepth = Math.max(maxDepth, splitId.length);
-      });
-      return maxDepth;
-    };
-    table.getPreExpandedRowModel = () => table.getSortedRowModel();
-    table.getExpandedRowModel = () => {
-      if (!table._getExpandedRowModel && table.options.getExpandedRowModel) {
-        table._getExpandedRowModel = table.options.getExpandedRowModel(table);
-      }
-      if (table.options.manualExpanding || !table._getExpandedRowModel) {
-        return table.getPreExpandedRowModel();
-      }
-      return table._getExpandedRowModel();
-    };
-  },
-  createRow: (row, table) => {
-    row.toggleExpanded = (expanded) => {
-      table.setExpanded((old) => {
-        var _expanded;
-        const exists = old === true ? true : !!(old != null && old[row.id]);
-        let oldExpanded = {};
-        if (old === true) {
-          Object.keys(table.getRowModel().rowsById).forEach((rowId) => {
-            oldExpanded[rowId] = true;
-          });
-        } else {
-          oldExpanded = old;
-        }
-        expanded = (_expanded = expanded) != null ? _expanded : !exists;
-        if (!exists && expanded) {
-          return {
-            ...oldExpanded,
-            [row.id]: true
-          };
-        }
-        if (exists && !expanded) {
-          const {
-            [row.id]: _,
-            ...rest
-          } = oldExpanded;
-          return rest;
-        }
-        return old;
-      });
-    };
-    row.getIsExpanded = () => {
-      var _table$options$getIsR;
-      const expanded = table.getState().expanded;
-      return !!((_table$options$getIsR = table.options.getIsRowExpanded == null ? void 0 : table.options.getIsRowExpanded(row)) != null ? _table$options$getIsR : expanded === true || (expanded == null ? void 0 : expanded[row.id]));
-    };
-    row.getCanExpand = () => {
-      var _table$options$getRow, _table$options$enable, _row$subRows;
-      return (_table$options$getRow = table.options.getRowCanExpand == null ? void 0 : table.options.getRowCanExpand(row)) != null ? _table$options$getRow : ((_table$options$enable = table.options.enableExpanding) != null ? _table$options$enable : true) && !!((_row$subRows = row.subRows) != null && _row$subRows.length);
-    };
-    row.getIsAllParentsExpanded = () => {
-      let isFullyExpanded = true;
-      let currentRow = row;
-      while (isFullyExpanded && currentRow.parentId) {
-        currentRow = table.getRow(currentRow.parentId, true);
-        isFullyExpanded = currentRow.getIsExpanded();
-      }
-      return isFullyExpanded;
-    };
-    row.getToggleExpandedHandler = () => {
-      const canExpand = row.getCanExpand();
-      return () => {
-        if (!canExpand) return;
-        row.toggleExpanded();
-      };
-    };
-  }
-};
-const defaultPageIndex = 0;
-const defaultPageSize = 10;
-const getDefaultPaginationState = () => ({
-  pageIndex: defaultPageIndex,
-  pageSize: defaultPageSize
-});
-const RowPagination = {
-  getInitialState: (state) => {
-    return {
-      ...state,
-      pagination: {
-        ...getDefaultPaginationState(),
-        ...state == null ? void 0 : state.pagination
-      }
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onPaginationChange: makeStateUpdater("pagination", table)
-    };
-  },
-  createTable: (table) => {
-    let registered = false;
-    let queued = false;
-    table._autoResetPageIndex = () => {
-      var _ref, _table$options$autoRe;
-      if (!registered) {
-        table._queue(() => {
-          registered = true;
-        });
-        return;
-      }
-      if ((_ref = (_table$options$autoRe = table.options.autoResetAll) != null ? _table$options$autoRe : table.options.autoResetPageIndex) != null ? _ref : !table.options.manualPagination) {
-        if (queued) return;
-        queued = true;
-        table._queue(() => {
-          table.resetPageIndex();
-          queued = false;
-        });
-      }
-    };
-    table.setPagination = (updater) => {
-      const safeUpdater = (old) => {
-        let newState = functionalUpdate(updater, old);
-        return newState;
-      };
-      return table.options.onPaginationChange == null ? void 0 : table.options.onPaginationChange(safeUpdater);
-    };
-    table.resetPagination = (defaultState) => {
-      var _table$initialState$p;
-      table.setPagination(defaultState ? getDefaultPaginationState() : (_table$initialState$p = table.initialState.pagination) != null ? _table$initialState$p : getDefaultPaginationState());
-    };
-    table.setPageIndex = (updater) => {
-      table.setPagination((old) => {
-        let pageIndex = functionalUpdate(updater, old.pageIndex);
-        const maxPageIndex = typeof table.options.pageCount === "undefined" || table.options.pageCount === -1 ? Number.MAX_SAFE_INTEGER : table.options.pageCount - 1;
-        pageIndex = Math.max(0, Math.min(pageIndex, maxPageIndex));
-        return {
-          ...old,
-          pageIndex
-        };
-      });
-    };
-    table.resetPageIndex = (defaultState) => {
-      var _table$initialState$p2, _table$initialState;
-      table.setPageIndex(defaultState ? defaultPageIndex : (_table$initialState$p2 = (_table$initialState = table.initialState) == null || (_table$initialState = _table$initialState.pagination) == null ? void 0 : _table$initialState.pageIndex) != null ? _table$initialState$p2 : defaultPageIndex);
-    };
-    table.resetPageSize = (defaultState) => {
-      var _table$initialState$p3, _table$initialState2;
-      table.setPageSize(defaultState ? defaultPageSize : (_table$initialState$p3 = (_table$initialState2 = table.initialState) == null || (_table$initialState2 = _table$initialState2.pagination) == null ? void 0 : _table$initialState2.pageSize) != null ? _table$initialState$p3 : defaultPageSize);
-    };
-    table.setPageSize = (updater) => {
-      table.setPagination((old) => {
-        const pageSize = Math.max(1, functionalUpdate(updater, old.pageSize));
-        const topRowIndex = old.pageSize * old.pageIndex;
-        const pageIndex = Math.floor(topRowIndex / pageSize);
-        return {
-          ...old,
-          pageIndex,
-          pageSize
-        };
-      });
-    };
-    table.setPageCount = (updater) => table.setPagination((old) => {
-      var _table$options$pageCo;
-      let newPageCount = functionalUpdate(updater, (_table$options$pageCo = table.options.pageCount) != null ? _table$options$pageCo : -1);
-      if (typeof newPageCount === "number") {
-        newPageCount = Math.max(-1, newPageCount);
-      }
-      return {
-        ...old,
-        pageCount: newPageCount
-      };
-    });
-    table.getPageOptions = memo(() => [table.getPageCount()], (pageCount) => {
-      let pageOptions = [];
-      if (pageCount && pageCount > 0) {
-        pageOptions = [...new Array(pageCount)].fill(null).map((_, i) => i);
-      }
-      return pageOptions;
-    }, getMemoOptions(table.options, "debugTable"));
-    table.getCanPreviousPage = () => table.getState().pagination.pageIndex > 0;
-    table.getCanNextPage = () => {
-      const {
-        pageIndex
-      } = table.getState().pagination;
-      const pageCount = table.getPageCount();
-      if (pageCount === -1) {
-        return true;
-      }
-      if (pageCount === 0) {
-        return false;
-      }
-      return pageIndex < pageCount - 1;
-    };
-    table.previousPage = () => {
-      return table.setPageIndex((old) => old - 1);
-    };
-    table.nextPage = () => {
-      return table.setPageIndex((old) => {
-        return old + 1;
-      });
-    };
-    table.firstPage = () => {
-      return table.setPageIndex(0);
-    };
-    table.lastPage = () => {
-      return table.setPageIndex(table.getPageCount() - 1);
-    };
-    table.getPrePaginationRowModel = () => table.getExpandedRowModel();
-    table.getPaginationRowModel = () => {
-      if (!table._getPaginationRowModel && table.options.getPaginationRowModel) {
-        table._getPaginationRowModel = table.options.getPaginationRowModel(table);
-      }
-      if (table.options.manualPagination || !table._getPaginationRowModel) {
-        return table.getPrePaginationRowModel();
-      }
-      return table._getPaginationRowModel();
-    };
-    table.getPageCount = () => {
-      var _table$options$pageCo2;
-      return (_table$options$pageCo2 = table.options.pageCount) != null ? _table$options$pageCo2 : Math.ceil(table.getRowCount() / table.getState().pagination.pageSize);
-    };
-    table.getRowCount = () => {
-      var _table$options$rowCou;
-      return (_table$options$rowCou = table.options.rowCount) != null ? _table$options$rowCou : table.getPrePaginationRowModel().rows.length;
-    };
-  }
-};
-const getDefaultRowPinningState = () => ({
-  top: [],
-  bottom: []
-});
-const RowPinning = {
-  getInitialState: (state) => {
-    return {
-      rowPinning: getDefaultRowPinningState(),
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onRowPinningChange: makeStateUpdater("rowPinning", table)
-    };
-  },
-  createRow: (row, table) => {
-    row.pin = (position, includeLeafRows, includeParentRows) => {
-      const leafRowIds = includeLeafRows ? row.getLeafRows().map((_ref) => {
-        let {
-          id: id2
-        } = _ref;
-        return id2;
-      }) : [];
-      const parentRowIds = includeParentRows ? row.getParentRows().map((_ref2) => {
-        let {
-          id: id2
-        } = _ref2;
-        return id2;
-      }) : [];
-      const rowIds = /* @__PURE__ */ new Set([...parentRowIds, row.id, ...leafRowIds]);
-      table.setRowPinning((old) => {
-        var _old$top3, _old$bottom3;
-        if (position === "bottom") {
-          var _old$top, _old$bottom;
-          return {
-            top: ((_old$top = old == null ? void 0 : old.top) != null ? _old$top : []).filter((d) => !(rowIds != null && rowIds.has(d))),
-            bottom: [...((_old$bottom = old == null ? void 0 : old.bottom) != null ? _old$bottom : []).filter((d) => !(rowIds != null && rowIds.has(d))), ...Array.from(rowIds)]
-          };
-        }
-        if (position === "top") {
-          var _old$top2, _old$bottom2;
-          return {
-            top: [...((_old$top2 = old == null ? void 0 : old.top) != null ? _old$top2 : []).filter((d) => !(rowIds != null && rowIds.has(d))), ...Array.from(rowIds)],
-            bottom: ((_old$bottom2 = old == null ? void 0 : old.bottom) != null ? _old$bottom2 : []).filter((d) => !(rowIds != null && rowIds.has(d)))
-          };
-        }
-        return {
-          top: ((_old$top3 = old == null ? void 0 : old.top) != null ? _old$top3 : []).filter((d) => !(rowIds != null && rowIds.has(d))),
-          bottom: ((_old$bottom3 = old == null ? void 0 : old.bottom) != null ? _old$bottom3 : []).filter((d) => !(rowIds != null && rowIds.has(d)))
-        };
-      });
-    };
-    row.getCanPin = () => {
-      var _ref3;
-      const {
-        enableRowPinning,
-        enablePinning
-      } = table.options;
-      if (typeof enableRowPinning === "function") {
-        return enableRowPinning(row);
-      }
-      return (_ref3 = enableRowPinning != null ? enableRowPinning : enablePinning) != null ? _ref3 : true;
-    };
-    row.getIsPinned = () => {
-      const rowIds = [row.id];
-      const {
-        top,
-        bottom
-      } = table.getState().rowPinning;
-      const isTop = rowIds.some((d) => top == null ? void 0 : top.includes(d));
-      const isBottom = rowIds.some((d) => bottom == null ? void 0 : bottom.includes(d));
-      return isTop ? "top" : isBottom ? "bottom" : false;
-    };
-    row.getPinnedIndex = () => {
-      var _ref4, _visiblePinnedRowIds$;
-      const position = row.getIsPinned();
-      if (!position) return -1;
-      const visiblePinnedRowIds = (_ref4 = position === "top" ? table.getTopRows() : table.getBottomRows()) == null ? void 0 : _ref4.map((_ref5) => {
-        let {
-          id: id2
-        } = _ref5;
-        return id2;
-      });
-      return (_visiblePinnedRowIds$ = visiblePinnedRowIds == null ? void 0 : visiblePinnedRowIds.indexOf(row.id)) != null ? _visiblePinnedRowIds$ : -1;
-    };
-  },
-  createTable: (table) => {
-    table.setRowPinning = (updater) => table.options.onRowPinningChange == null ? void 0 : table.options.onRowPinningChange(updater);
-    table.resetRowPinning = (defaultState) => {
-      var _table$initialState$r, _table$initialState;
-      return table.setRowPinning(defaultState ? getDefaultRowPinningState() : (_table$initialState$r = (_table$initialState = table.initialState) == null ? void 0 : _table$initialState.rowPinning) != null ? _table$initialState$r : getDefaultRowPinningState());
-    };
-    table.getIsSomeRowsPinned = (position) => {
-      var _pinningState$positio;
-      const pinningState = table.getState().rowPinning;
-      if (!position) {
-        var _pinningState$top, _pinningState$bottom;
-        return Boolean(((_pinningState$top = pinningState.top) == null ? void 0 : _pinningState$top.length) || ((_pinningState$bottom = pinningState.bottom) == null ? void 0 : _pinningState$bottom.length));
-      }
-      return Boolean((_pinningState$positio = pinningState[position]) == null ? void 0 : _pinningState$positio.length);
-    };
-    table._getPinnedRows = (visibleRows, pinnedRowIds, position) => {
-      var _table$options$keepPi;
-      const rows = ((_table$options$keepPi = table.options.keepPinnedRows) != null ? _table$options$keepPi : true) ? (
-        //get all rows that are pinned even if they would not be otherwise visible
-        //account for expanded parent rows, but not pagination or filtering
-        (pinnedRowIds != null ? pinnedRowIds : []).map((rowId) => {
-          const row = table.getRow(rowId, true);
-          return row.getIsAllParentsExpanded() ? row : null;
-        })
-      ) : (
-        //else get only visible rows that are pinned
-        (pinnedRowIds != null ? pinnedRowIds : []).map((rowId) => visibleRows.find((row) => row.id === rowId))
-      );
-      return rows.filter(Boolean).map((d) => ({
-        ...d,
-        position
-      }));
-    };
-    table.getTopRows = memo(() => [table.getRowModel().rows, table.getState().rowPinning.top], (allRows, topPinnedRowIds) => table._getPinnedRows(allRows, topPinnedRowIds, "top"), getMemoOptions(table.options, "debugRows"));
-    table.getBottomRows = memo(() => [table.getRowModel().rows, table.getState().rowPinning.bottom], (allRows, bottomPinnedRowIds) => table._getPinnedRows(allRows, bottomPinnedRowIds, "bottom"), getMemoOptions(table.options, "debugRows"));
-    table.getCenterRows = memo(() => [table.getRowModel().rows, table.getState().rowPinning.top, table.getState().rowPinning.bottom], (allRows, top, bottom) => {
-      const topAndBottom = /* @__PURE__ */ new Set([...top != null ? top : [], ...bottom != null ? bottom : []]);
-      return allRows.filter((d) => !topAndBottom.has(d.id));
-    }, getMemoOptions(table.options, "debugRows"));
-  }
-};
-const RowSelection = {
-  getInitialState: (state) => {
-    return {
-      rowSelection: {},
-      ...state
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onRowSelectionChange: makeStateUpdater("rowSelection", table),
-      enableRowSelection: true,
-      enableMultiRowSelection: true,
-      enableSubRowSelection: true
-      // enableGroupingRowSelection: false,
-      // isAdditiveSelectEvent: (e: unknown) => !!e.metaKey,
-      // isInclusiveSelectEvent: (e: unknown) => !!e.shiftKey,
-    };
-  },
-  createTable: (table) => {
-    table.setRowSelection = (updater) => table.options.onRowSelectionChange == null ? void 0 : table.options.onRowSelectionChange(updater);
-    table.resetRowSelection = (defaultState) => {
-      var _table$initialState$r;
-      return table.setRowSelection(defaultState ? {} : (_table$initialState$r = table.initialState.rowSelection) != null ? _table$initialState$r : {});
-    };
-    table.toggleAllRowsSelected = (value) => {
-      table.setRowSelection((old) => {
-        value = typeof value !== "undefined" ? value : !table.getIsAllRowsSelected();
-        const rowSelection = {
-          ...old
-        };
-        const preGroupedFlatRows = table.getPreGroupedRowModel().flatRows;
-        if (value) {
-          preGroupedFlatRows.forEach((row) => {
-            if (!row.getCanSelect()) {
-              return;
-            }
-            rowSelection[row.id] = true;
-          });
-        } else {
-          preGroupedFlatRows.forEach((row) => {
-            delete rowSelection[row.id];
-          });
-        }
-        return rowSelection;
-      });
-    };
-    table.toggleAllPageRowsSelected = (value) => table.setRowSelection((old) => {
-      const resolvedValue = typeof value !== "undefined" ? value : !table.getIsAllPageRowsSelected();
-      const rowSelection = {
-        ...old
-      };
-      table.getRowModel().rows.forEach((row) => {
-        mutateRowIsSelected(rowSelection, row.id, resolvedValue, true, table);
-      });
-      return rowSelection;
-    });
-    table.getPreSelectedRowModel = () => table.getCoreRowModel();
-    table.getSelectedRowModel = memo(() => [table.getState().rowSelection, table.getCoreRowModel()], (rowSelection, rowModel) => {
-      if (!Object.keys(rowSelection).length) {
-        return {
-          rows: [],
-          flatRows: [],
-          rowsById: {}
-        };
-      }
-      return selectRowsFn(table, rowModel);
-    }, getMemoOptions(table.options, "debugTable"));
-    table.getFilteredSelectedRowModel = memo(() => [table.getState().rowSelection, table.getFilteredRowModel()], (rowSelection, rowModel) => {
-      if (!Object.keys(rowSelection).length) {
-        return {
-          rows: [],
-          flatRows: [],
-          rowsById: {}
-        };
-      }
-      return selectRowsFn(table, rowModel);
-    }, getMemoOptions(table.options, "debugTable"));
-    table.getGroupedSelectedRowModel = memo(() => [table.getState().rowSelection, table.getSortedRowModel()], (rowSelection, rowModel) => {
-      if (!Object.keys(rowSelection).length) {
-        return {
-          rows: [],
-          flatRows: [],
-          rowsById: {}
-        };
-      }
-      return selectRowsFn(table, rowModel);
-    }, getMemoOptions(table.options, "debugTable"));
-    table.getIsAllRowsSelected = () => {
-      const preGroupedFlatRows = table.getFilteredRowModel().flatRows;
-      const {
-        rowSelection
-      } = table.getState();
-      let isAllRowsSelected = Boolean(preGroupedFlatRows.length && Object.keys(rowSelection).length);
-      if (isAllRowsSelected) {
-        if (preGroupedFlatRows.some((row) => row.getCanSelect() && !rowSelection[row.id])) {
-          isAllRowsSelected = false;
-        }
-      }
-      return isAllRowsSelected;
-    };
-    table.getIsAllPageRowsSelected = () => {
-      const paginationFlatRows = table.getPaginationRowModel().flatRows.filter((row) => row.getCanSelect());
-      const {
-        rowSelection
-      } = table.getState();
-      let isAllPageRowsSelected = !!paginationFlatRows.length;
-      if (isAllPageRowsSelected && paginationFlatRows.some((row) => !rowSelection[row.id])) {
-        isAllPageRowsSelected = false;
-      }
-      return isAllPageRowsSelected;
-    };
-    table.getIsSomeRowsSelected = () => {
-      var _table$getState$rowSe;
-      const totalSelected = Object.keys((_table$getState$rowSe = table.getState().rowSelection) != null ? _table$getState$rowSe : {}).length;
-      return totalSelected > 0 && totalSelected < table.getFilteredRowModel().flatRows.length;
-    };
-    table.getIsSomePageRowsSelected = () => {
-      const paginationFlatRows = table.getPaginationRowModel().flatRows;
-      return table.getIsAllPageRowsSelected() ? false : paginationFlatRows.filter((row) => row.getCanSelect()).some((d) => d.getIsSelected() || d.getIsSomeSelected());
-    };
-    table.getToggleAllRowsSelectedHandler = () => {
-      return (e) => {
-        table.toggleAllRowsSelected(e.target.checked);
-      };
-    };
-    table.getToggleAllPageRowsSelectedHandler = () => {
-      return (e) => {
-        table.toggleAllPageRowsSelected(e.target.checked);
-      };
-    };
-  },
-  createRow: (row, table) => {
-    row.toggleSelected = (value, opts) => {
-      const isSelected = row.getIsSelected();
-      table.setRowSelection((old) => {
-        var _opts$selectChildren;
-        value = typeof value !== "undefined" ? value : !isSelected;
-        if (row.getCanSelect() && isSelected === value) {
-          return old;
-        }
-        const selectedRowIds = {
-          ...old
-        };
-        mutateRowIsSelected(selectedRowIds, row.id, value, (_opts$selectChildren = opts == null ? void 0 : opts.selectChildren) != null ? _opts$selectChildren : true, table);
-        return selectedRowIds;
-      });
-    };
-    row.getIsSelected = () => {
-      const {
-        rowSelection
-      } = table.getState();
-      return isRowSelected(row, rowSelection);
-    };
-    row.getIsSomeSelected = () => {
-      const {
-        rowSelection
-      } = table.getState();
-      return isSubRowSelected(row, rowSelection) === "some";
-    };
-    row.getIsAllSubRowsSelected = () => {
-      const {
-        rowSelection
-      } = table.getState();
-      return isSubRowSelected(row, rowSelection) === "all";
-    };
-    row.getCanSelect = () => {
-      var _table$options$enable;
-      if (typeof table.options.enableRowSelection === "function") {
-        return table.options.enableRowSelection(row);
-      }
-      return (_table$options$enable = table.options.enableRowSelection) != null ? _table$options$enable : true;
-    };
-    row.getCanSelectSubRows = () => {
-      var _table$options$enable2;
-      if (typeof table.options.enableSubRowSelection === "function") {
-        return table.options.enableSubRowSelection(row);
-      }
-      return (_table$options$enable2 = table.options.enableSubRowSelection) != null ? _table$options$enable2 : true;
-    };
-    row.getCanMultiSelect = () => {
-      var _table$options$enable3;
-      if (typeof table.options.enableMultiRowSelection === "function") {
-        return table.options.enableMultiRowSelection(row);
-      }
-      return (_table$options$enable3 = table.options.enableMultiRowSelection) != null ? _table$options$enable3 : true;
-    };
-    row.getToggleSelectedHandler = () => {
-      const canSelect = row.getCanSelect();
-      return (e) => {
-        var _target;
-        if (!canSelect) return;
-        row.toggleSelected((_target = e.target) == null ? void 0 : _target.checked);
-      };
-    };
-  }
-};
-const mutateRowIsSelected = (selectedRowIds, id2, value, includeChildren, table) => {
-  var _row$subRows;
-  const row = table.getRow(id2, true);
-  if (value) {
-    if (!row.getCanMultiSelect()) {
-      Object.keys(selectedRowIds).forEach((key) => delete selectedRowIds[key]);
-    }
-    if (row.getCanSelect()) {
-      selectedRowIds[id2] = true;
-    }
-  } else {
-    delete selectedRowIds[id2];
-  }
-  if (includeChildren && (_row$subRows = row.subRows) != null && _row$subRows.length && row.getCanSelectSubRows()) {
-    row.subRows.forEach((row2) => mutateRowIsSelected(selectedRowIds, row2.id, value, includeChildren, table));
-  }
-};
-function selectRowsFn(table, rowModel) {
-  const rowSelection = table.getState().rowSelection;
-  const newSelectedFlatRows = [];
-  const newSelectedRowsById = {};
-  const recurseRows = function(rows, depth) {
-    return rows.map((row) => {
-      var _row$subRows2;
-      const isSelected = isRowSelected(row, rowSelection);
-      if (isSelected) {
-        newSelectedFlatRows.push(row);
-        newSelectedRowsById[row.id] = row;
-      }
-      if ((_row$subRows2 = row.subRows) != null && _row$subRows2.length) {
-        row = {
-          ...row,
-          subRows: recurseRows(row.subRows)
-        };
-      }
-      if (isSelected) {
-        return row;
-      }
-    }).filter(Boolean);
-  };
+  if (!extra || typeof extra !== "object" || Array.isArray(extra)) throw new Error("扩展信息必须是 JSON 对象");
   return {
-    rows: recurseRows(rowModel.rows),
-    flatRows: newSelectedFlatRows,
-    rowsById: newSelectedRowsById
+    ...draft.value,
+    tags: draft.tagsText.split(/[,，]/).map((t2) => t2.trim()).filter(Boolean),
+    extra
   };
 }
-function isRowSelected(row, selection) {
-  var _selection$row$id;
-  return (_selection$row$id = selection[row.id]) != null ? _selection$row$id : false;
-}
-function isSubRowSelected(row, selection, table) {
-  var _row$subRows3;
-  if (!((_row$subRows3 = row.subRows) != null && _row$subRows3.length)) return false;
-  let allChildrenSelected = true;
-  let someSelected = false;
-  row.subRows.forEach((subRow) => {
-    if (someSelected && !allChildrenSelected) {
-      return;
-    }
-    if (subRow.getCanSelect()) {
-      if (isRowSelected(subRow, selection)) {
-        someSelected = true;
-      } else {
-        allChildrenSelected = false;
-      }
-    }
-    if (subRow.subRows && subRow.subRows.length) {
-      const subRowChildrenSelected = isSubRowSelected(subRow, selection);
-      if (subRowChildrenSelected === "all") {
-        someSelected = true;
-      } else if (subRowChildrenSelected === "some") {
-        someSelected = true;
-        allChildrenSelected = false;
-      } else {
-        allChildrenSelected = false;
-      }
-    }
-  });
-  return allChildrenSelected ? "all" : someSelected ? "some" : false;
-}
-const reSplitAlphaNumeric = /([0-9]+)/gm;
-const alphanumeric = (rowA, rowB, columnId) => {
-  return compareAlphanumeric(toString(rowA.getValue(columnId)).toLowerCase(), toString(rowB.getValue(columnId)).toLowerCase());
-};
-const alphanumericCaseSensitive = (rowA, rowB, columnId) => {
-  return compareAlphanumeric(toString(rowA.getValue(columnId)), toString(rowB.getValue(columnId)));
-};
-const text = (rowA, rowB, columnId) => {
-  return compareBasic(toString(rowA.getValue(columnId)).toLowerCase(), toString(rowB.getValue(columnId)).toLowerCase());
-};
-const textCaseSensitive = (rowA, rowB, columnId) => {
-  return compareBasic(toString(rowA.getValue(columnId)), toString(rowB.getValue(columnId)));
-};
-const datetime = (rowA, rowB, columnId) => {
-  const a = rowA.getValue(columnId);
-  const b = rowB.getValue(columnId);
-  return a > b ? 1 : a < b ? -1 : 0;
-};
-const basic = (rowA, rowB, columnId) => {
-  return compareBasic(rowA.getValue(columnId), rowB.getValue(columnId));
-};
-function compareBasic(a, b) {
-  return a === b ? 0 : a > b ? 1 : -1;
-}
-function toString(a) {
-  if (typeof a === "number") {
-    if (isNaN(a) || a === Infinity || a === -Infinity) {
-      return "";
-    }
-    return String(a);
-  }
-  if (typeof a === "string") {
-    return a;
-  }
-  return "";
-}
-function compareAlphanumeric(aStr, bStr) {
-  const a = aStr.split(reSplitAlphaNumeric).filter(Boolean);
-  const b = bStr.split(reSplitAlphaNumeric).filter(Boolean);
-  while (a.length && b.length) {
-    const aa2 = a.shift();
-    const bb2 = b.shift();
-    const an = parseInt(aa2, 10);
-    const bn = parseInt(bb2, 10);
-    const combo = [an, bn].sort();
-    if (isNaN(combo[0])) {
-      if (aa2 > bb2) {
-        return 1;
-      }
-      if (bb2 > aa2) {
-        return -1;
-      }
-      continue;
-    }
-    if (isNaN(combo[1])) {
-      return isNaN(an) ? -1 : 1;
-    }
-    if (an > bn) {
-      return 1;
-    }
-    if (bn > an) {
-      return -1;
-    }
-  }
-  return a.length - b.length;
-}
-const sortingFns = {
-  alphanumeric,
-  alphanumericCaseSensitive,
-  text,
-  textCaseSensitive,
-  datetime,
-  basic
-};
-const RowSorting = {
-  getInitialState: (state) => {
-    return {
-      sorting: [],
-      ...state
-    };
-  },
-  getDefaultColumnDef: () => {
-    return {
-      sortingFn: "auto",
-      sortUndefined: 1
-    };
-  },
-  getDefaultOptions: (table) => {
-    return {
-      onSortingChange: makeStateUpdater("sorting", table),
-      isMultiSortEvent: (e) => {
-        return e.shiftKey;
-      }
-    };
-  },
-  createColumn: (column, table) => {
-    column.getAutoSortingFn = () => {
-      const firstRows = table.getFilteredRowModel().flatRows.slice(10);
-      let isString = false;
-      for (const row of firstRows) {
-        const value = row == null ? void 0 : row.getValue(column.id);
-        if (Object.prototype.toString.call(value) === "[object Date]") {
-          return sortingFns.datetime;
-        }
-        if (typeof value === "string") {
-          isString = true;
-          if (value.split(reSplitAlphaNumeric).length > 1) {
-            return sortingFns.alphanumeric;
-          }
-        }
-      }
-      if (isString) {
-        return sortingFns.text;
-      }
-      return sortingFns.basic;
-    };
-    column.getAutoSortDir = () => {
-      const firstRow = table.getFilteredRowModel().flatRows[0];
-      const value = firstRow == null ? void 0 : firstRow.getValue(column.id);
-      if (typeof value === "string") {
-        return "asc";
-      }
-      return "desc";
-    };
-    column.getSortingFn = () => {
-      var _table$options$sortin, _table$options$sortin2;
-      if (!column) {
-        throw new Error();
-      }
-      return isFunction(column.columnDef.sortingFn) ? column.columnDef.sortingFn : column.columnDef.sortingFn === "auto" ? column.getAutoSortingFn() : (_table$options$sortin = (_table$options$sortin2 = table.options.sortingFns) == null ? void 0 : _table$options$sortin2[column.columnDef.sortingFn]) != null ? _table$options$sortin : sortingFns[column.columnDef.sortingFn];
-    };
-    column.toggleSorting = (desc, multi) => {
-      const nextSortingOrder = column.getNextSortingOrder();
-      const hasManualValue = typeof desc !== "undefined" && desc !== null;
-      table.setSorting((old) => {
-        const existingSorting = old == null ? void 0 : old.find((d) => d.id === column.id);
-        const existingIndex = old == null ? void 0 : old.findIndex((d) => d.id === column.id);
-        let newSorting = [];
-        let sortAction;
-        let nextDesc = hasManualValue ? desc : nextSortingOrder === "desc";
-        if (old != null && old.length && column.getCanMultiSort() && multi) {
-          if (existingSorting) {
-            sortAction = "toggle";
-          } else {
-            sortAction = "add";
-          }
-        } else {
-          if (old != null && old.length && existingIndex !== old.length - 1) {
-            sortAction = "replace";
-          } else if (existingSorting) {
-            sortAction = "toggle";
-          } else {
-            sortAction = "replace";
-          }
-        }
-        if (sortAction === "toggle") {
-          if (!hasManualValue) {
-            if (!nextSortingOrder) {
-              sortAction = "remove";
-            }
-          }
-        }
-        if (sortAction === "add") {
-          var _table$options$maxMul;
-          newSorting = [...old, {
-            id: column.id,
-            desc: nextDesc
-          }];
-          newSorting.splice(0, newSorting.length - ((_table$options$maxMul = table.options.maxMultiSortColCount) != null ? _table$options$maxMul : Number.MAX_SAFE_INTEGER));
-        } else if (sortAction === "toggle") {
-          newSorting = old.map((d) => {
-            if (d.id === column.id) {
-              return {
-                ...d,
-                desc: nextDesc
-              };
-            }
-            return d;
-          });
-        } else if (sortAction === "remove") {
-          newSorting = old.filter((d) => d.id !== column.id);
-        } else {
-          newSorting = [{
-            id: column.id,
-            desc: nextDesc
-          }];
-        }
-        return newSorting;
-      });
-    };
-    column.getFirstSortDir = () => {
-      var _ref, _column$columnDef$sor;
-      const sortDescFirst = (_ref = (_column$columnDef$sor = column.columnDef.sortDescFirst) != null ? _column$columnDef$sor : table.options.sortDescFirst) != null ? _ref : column.getAutoSortDir() === "desc";
-      return sortDescFirst ? "desc" : "asc";
-    };
-    column.getNextSortingOrder = (multi) => {
-      var _table$options$enable, _table$options$enable2;
-      const firstSortDirection = column.getFirstSortDir();
-      const isSorted = column.getIsSorted();
-      if (!isSorted) {
-        return firstSortDirection;
-      }
-      if (isSorted !== firstSortDirection && ((_table$options$enable = table.options.enableSortingRemoval) != null ? _table$options$enable : true) && // If enableSortRemove, enable in general
-      (multi ? (_table$options$enable2 = table.options.enableMultiRemove) != null ? _table$options$enable2 : true : true)) {
-        return false;
-      }
-      return isSorted === "desc" ? "asc" : "desc";
-    };
-    column.getCanSort = () => {
-      var _column$columnDef$ena, _table$options$enable3;
-      return ((_column$columnDef$ena = column.columnDef.enableSorting) != null ? _column$columnDef$ena : true) && ((_table$options$enable3 = table.options.enableSorting) != null ? _table$options$enable3 : true) && !!column.accessorFn;
-    };
-    column.getCanMultiSort = () => {
-      var _ref2, _column$columnDef$ena2;
-      return (_ref2 = (_column$columnDef$ena2 = column.columnDef.enableMultiSort) != null ? _column$columnDef$ena2 : table.options.enableMultiSort) != null ? _ref2 : !!column.accessorFn;
-    };
-    column.getIsSorted = () => {
-      var _table$getState$sorti;
-      const columnSort = (_table$getState$sorti = table.getState().sorting) == null ? void 0 : _table$getState$sorti.find((d) => d.id === column.id);
-      return !columnSort ? false : columnSort.desc ? "desc" : "asc";
-    };
-    column.getSortIndex = () => {
-      var _table$getState$sorti2, _table$getState$sorti3;
-      return (_table$getState$sorti2 = (_table$getState$sorti3 = table.getState().sorting) == null ? void 0 : _table$getState$sorti3.findIndex((d) => d.id === column.id)) != null ? _table$getState$sorti2 : -1;
-    };
-    column.clearSorting = () => {
-      table.setSorting((old) => old != null && old.length ? old.filter((d) => d.id !== column.id) : []);
-    };
-    column.getToggleSortingHandler = () => {
-      const canSort = column.getCanSort();
-      return (e) => {
-        if (!canSort) return;
-        e.persist == null || e.persist();
-        column.toggleSorting == null || column.toggleSorting(void 0, column.getCanMultiSort() ? table.options.isMultiSortEvent == null ? void 0 : table.options.isMultiSortEvent(e) : false);
-      };
-    };
-  },
-  createTable: (table) => {
-    table.setSorting = (updater) => table.options.onSortingChange == null ? void 0 : table.options.onSortingChange(updater);
-    table.resetSorting = (defaultState) => {
-      var _table$initialState$s, _table$initialState;
-      table.setSorting(defaultState ? [] : (_table$initialState$s = (_table$initialState = table.initialState) == null ? void 0 : _table$initialState.sorting) != null ? _table$initialState$s : []);
-    };
-    table.getPreSortedRowModel = () => table.getGroupedRowModel();
-    table.getSortedRowModel = () => {
-      if (!table._getSortedRowModel && table.options.getSortedRowModel) {
-        table._getSortedRowModel = table.options.getSortedRowModel(table);
-      }
-      if (table.options.manualSorting || !table._getSortedRowModel) {
-        return table.getPreSortedRowModel();
-      }
-      return table._getSortedRowModel();
-    };
-  }
-};
-const builtInFeatures = [
-  Headers,
-  ColumnVisibility,
-  ColumnOrdering,
-  ColumnPinning,
-  ColumnFaceting,
-  ColumnFiltering,
-  GlobalFaceting,
-  //depends on ColumnFaceting
-  GlobalFiltering,
-  //depends on ColumnFiltering
-  RowSorting,
-  ColumnGrouping,
-  //depends on RowSorting
-  RowExpanding,
-  RowPagination,
-  RowPinning,
-  RowSelection,
-  ColumnSizing
-];
-function createTable(options) {
-  var _options$_features, _options$initialState;
-  const _features = [...builtInFeatures, ...(_options$_features = options._features) != null ? _options$_features : []];
-  let table = {
-    _features
-  };
-  const defaultOptions = table._features.reduce((obj, feature) => {
-    return Object.assign(obj, feature.getDefaultOptions == null ? void 0 : feature.getDefaultOptions(table));
-  }, {});
-  const mergeOptions = (options2) => {
-    if (table.options.mergeOptions) {
-      return table.options.mergeOptions(defaultOptions, options2);
-    }
-    return {
-      ...defaultOptions,
-      ...options2
-    };
-  };
-  const coreInitialState = {};
-  let initialState = {
-    ...coreInitialState,
-    ...(_options$initialState = options.initialState) != null ? _options$initialState : {}
-  };
-  table._features.forEach((feature) => {
-    var _feature$getInitialSt;
-    initialState = (_feature$getInitialSt = feature.getInitialState == null ? void 0 : feature.getInitialState(initialState)) != null ? _feature$getInitialSt : initialState;
-  });
-  const queued = [];
-  let queuedTimeout = false;
-  const coreInstance = {
-    _features,
-    options: {
-      ...defaultOptions,
-      ...options
-    },
-    initialState,
-    _queue: (cb2) => {
-      queued.push(cb2);
-      if (!queuedTimeout) {
-        queuedTimeout = true;
-        Promise.resolve().then(() => {
-          while (queued.length) {
-            queued.shift()();
-          }
-          queuedTimeout = false;
-        }).catch((error) => setTimeout(() => {
-          throw error;
-        }));
-      }
-    },
-    reset: () => {
-      table.setState(table.initialState);
-    },
-    setOptions: (updater) => {
-      const newOptions = functionalUpdate(updater, table.options);
-      table.options = mergeOptions(newOptions);
-    },
-    getState: () => {
-      return table.options.state;
-    },
-    setState: (updater) => {
-      table.options.onStateChange == null || table.options.onStateChange(updater);
-    },
-    _getRowId: (row, index, parent) => {
-      var _table$options$getRow;
-      return (_table$options$getRow = table.options.getRowId == null ? void 0 : table.options.getRowId(row, index, parent)) != null ? _table$options$getRow : `${parent ? [parent.id, index].join(".") : index}`;
-    },
-    getCoreRowModel: () => {
-      if (!table._getCoreRowModel) {
-        table._getCoreRowModel = table.options.getCoreRowModel(table);
-      }
-      return table._getCoreRowModel();
-    },
-    // The final calls start at the bottom of the model,
-    // expanded rows, which then work their way up
-    getRowModel: () => {
-      return table.getPaginationRowModel();
-    },
-    //in next version, we should just pass in the row model as the optional 2nd arg
-    getRow: (id2, searchAll) => {
-      let row = (searchAll ? table.getPrePaginationRowModel() : table.getRowModel()).rowsById[id2];
-      if (!row) {
-        row = table.getCoreRowModel().rowsById[id2];
-        if (!row) {
-          throw new Error();
-        }
-      }
-      return row;
-    },
-    _getDefaultColumnDef: memo(() => [table.options.defaultColumn], (defaultColumn) => {
-      var _defaultColumn;
-      defaultColumn = (_defaultColumn = defaultColumn) != null ? _defaultColumn : {};
-      return {
-        header: (props) => {
-          const resolvedColumnDef = props.header.column.columnDef;
-          if (resolvedColumnDef.accessorKey) {
-            return resolvedColumnDef.accessorKey;
-          }
-          if (resolvedColumnDef.accessorFn) {
-            return resolvedColumnDef.id;
-          }
-          return null;
-        },
-        // footer: props => props.header.column.id,
-        cell: (props) => {
-          var _props$renderValue$to, _props$renderValue;
-          return (_props$renderValue$to = (_props$renderValue = props.renderValue()) == null || _props$renderValue.toString == null ? void 0 : _props$renderValue.toString()) != null ? _props$renderValue$to : null;
-        },
-        ...table._features.reduce((obj, feature) => {
-          return Object.assign(obj, feature.getDefaultColumnDef == null ? void 0 : feature.getDefaultColumnDef());
-        }, {}),
-        ...defaultColumn
-      };
-    }, getMemoOptions(options, "debugColumns")),
-    _getColumnDefs: () => table.options.columns,
-    getAllColumns: memo(() => [table._getColumnDefs()], (columnDefs) => {
-      const recurseColumns = function(columnDefs2, parent, depth) {
-        if (depth === void 0) {
-          depth = 0;
-        }
-        return columnDefs2.map((columnDef) => {
-          const column = createColumn(table, columnDef, depth, parent);
-          const groupingColumnDef = columnDef;
-          column.columns = groupingColumnDef.columns ? recurseColumns(groupingColumnDef.columns, column, depth + 1) : [];
-          return column;
-        });
-      };
-      return recurseColumns(columnDefs);
-    }, getMemoOptions(options, "debugColumns")),
-    getAllFlatColumns: memo(() => [table.getAllColumns()], (allColumns) => {
-      return allColumns.flatMap((column) => {
-        return column.getFlatColumns();
-      });
-    }, getMemoOptions(options, "debugColumns")),
-    _getAllFlatColumnsById: memo(() => [table.getAllFlatColumns()], (flatColumns) => {
-      return flatColumns.reduce((acc, column) => {
-        acc[column.id] = column;
-        return acc;
-      }, {});
-    }, getMemoOptions(options, "debugColumns")),
-    getAllLeafColumns: memo(() => [table.getAllColumns(), table._getOrderColumnsFn()], (allColumns, orderColumns2) => {
-      let leafColumns = allColumns.flatMap((column) => column.getLeafColumns());
-      return orderColumns2(leafColumns);
-    }, getMemoOptions(options, "debugColumns")),
-    getColumn: (columnId) => {
-      const column = table._getAllFlatColumnsById()[columnId];
-      return column;
-    }
-  };
-  Object.assign(table, coreInstance);
-  for (let index = 0; index < table._features.length; index++) {
-    const feature = table._features[index];
-    feature == null || feature.createTable == null || feature.createTable(table);
-  }
-  return table;
-}
-function getCoreRowModel() {
-  return (table) => memo(() => [table.options.data], (data) => {
-    const rowModel = {
-      rows: [],
-      flatRows: [],
-      rowsById: {}
-    };
-    const accessRows = function(originalRows, depth, parentRow) {
-      if (depth === void 0) {
-        depth = 0;
-      }
-      const rows = [];
-      for (let i = 0; i < originalRows.length; i++) {
-        const row = createRow(table, table._getRowId(originalRows[i], i, parentRow), originalRows[i], i, depth, void 0, parentRow == null ? void 0 : parentRow.id);
-        rowModel.flatRows.push(row);
-        rowModel.rowsById[row.id] = row;
-        rows.push(row);
-        if (table.options.getSubRows) {
-          var _row$originalSubRows;
-          row.originalSubRows = table.options.getSubRows(originalRows[i], i);
-          if ((_row$originalSubRows = row.originalSubRows) != null && _row$originalSubRows.length) {
-            row.subRows = accessRows(row.originalSubRows, depth + 1, row);
-          }
-        }
-      }
-      return rows;
-    };
-    rowModel.rows = accessRows(data);
-    return rowModel;
-  }, getMemoOptions(table.options, "debugTable", "getRowModel", () => table._autoResetPageIndex()));
-}
-function getSortedRowModel() {
-  return (table) => memo(() => [table.getState().sorting, table.getPreSortedRowModel()], (sorting, rowModel) => {
-    if (!rowModel.rows.length || !(sorting != null && sorting.length)) {
-      return rowModel;
-    }
-    const sortingState = table.getState().sorting;
-    const sortedFlatRows = [];
-    const availableSorting = sortingState.filter((sort) => {
-      var _table$getColumn;
-      return (_table$getColumn = table.getColumn(sort.id)) == null ? void 0 : _table$getColumn.getCanSort();
-    });
-    const columnInfoById = {};
-    availableSorting.forEach((sortEntry) => {
-      const column = table.getColumn(sortEntry.id);
-      if (!column) return;
-      columnInfoById[sortEntry.id] = {
-        sortUndefined: column.columnDef.sortUndefined,
-        invertSorting: column.columnDef.invertSorting,
-        sortingFn: column.getSortingFn()
-      };
-    });
-    const sortData = (rows) => {
-      const sortedData = rows.map((row) => ({
-        ...row
-      }));
-      sortedData.sort((rowA, rowB) => {
-        for (let i = 0; i < availableSorting.length; i += 1) {
-          var _sortEntry$desc;
-          const sortEntry = availableSorting[i];
-          const columnInfo = columnInfoById[sortEntry.id];
-          const sortUndefined = columnInfo.sortUndefined;
-          const isDesc = (_sortEntry$desc = sortEntry == null ? void 0 : sortEntry.desc) != null ? _sortEntry$desc : false;
-          let sortInt = 0;
-          if (sortUndefined) {
-            const aValue = rowA.getValue(sortEntry.id);
-            const bValue = rowB.getValue(sortEntry.id);
-            const aUndefined = aValue === void 0;
-            const bUndefined = bValue === void 0;
-            if (aUndefined || bUndefined) {
-              if (sortUndefined === "first") return aUndefined ? -1 : 1;
-              if (sortUndefined === "last") return aUndefined ? 1 : -1;
-              sortInt = aUndefined && bUndefined ? 0 : aUndefined ? sortUndefined : -sortUndefined;
-            }
-          }
-          if (sortInt === 0) {
-            sortInt = columnInfo.sortingFn(rowA, rowB, sortEntry.id);
-          }
-          if (sortInt !== 0) {
-            if (isDesc) {
-              sortInt *= -1;
-            }
-            if (columnInfo.invertSorting) {
-              sortInt *= -1;
-            }
-            return sortInt;
-          }
-        }
-        return rowA.index - rowB.index;
-      });
-      sortedData.forEach((row) => {
-        var _row$subRows;
-        sortedFlatRows.push(row);
-        if ((_row$subRows = row.subRows) != null && _row$subRows.length) {
-          row.subRows = sortData(row.subRows);
-        }
-      });
-      return sortedData;
-    };
-    return {
-      rows: sortData(rowModel.rows),
-      flatRows: sortedFlatRows,
-      rowsById: rowModel.rowsById
-    };
-  }, getMemoOptions(table.options, "debugTable", "getSortedRowModel", () => table._autoResetPageIndex()));
-}
-/**
-   * react-table
-   *
-   * Copyright (c) TanStack
-   *
-   * This source code is licensed under the MIT license found in the
-   * LICENSE.md file in the root directory of this source tree.
-   *
-   * @license MIT
-   */
-function flexRender(Comp, props) {
-  return !Comp ? null : isReactComponent(Comp) ? /* @__PURE__ */ reactExports.createElement(Comp, props) : Comp;
-}
-function isReactComponent(component) {
-  return isClassComponent(component) || typeof component === "function" || isExoticComponent(component);
-}
-function isClassComponent(component) {
-  return typeof component === "function" && (() => {
-    const proto = Object.getPrototypeOf(component);
-    return proto.prototype && proto.prototype.isReactComponent;
-  })();
-}
-function isExoticComponent(component) {
-  return typeof component === "object" && typeof component.$$typeof === "symbol" && ["react.memo", "react.forward_ref"].includes(component.$$typeof.description);
-}
-function useReactTable(options) {
-  const resolvedOptions = {
-    state: {},
-    // Dummy state
-    onStateChange: () => {
-    },
-    // noop
-    renderFallbackValue: null,
-    ...options
-  };
-  const [tableRef] = reactExports.useState(() => ({
-    current: createTable(resolvedOptions)
-  }));
-  const [state, setState] = reactExports.useState(() => tableRef.current.initialState);
-  tableRef.current.setOptions((prev) => ({
-    ...prev,
-    ...options,
-    state: {
-      ...state,
-      ...options.state
-    },
-    // Similarly, we'll maintain both our internal state and any user-provided
-    // state.
-    onStateChange: (updater) => {
-      setState(updater);
-      options.onStateChange == null || options.onStateChange(updater);
-    }
-  }));
-  return tableRef.current;
-}
-const PAGE_SIZE = 200;
-const DEBOUNCE_MS = 300;
-const col = createColumnHelper();
-function SearchPage() {
-  const [term, setTerm] = reactExports.useState("");
-  const [type, setType] = reactExports.useState("game");
-  const [rows, setRows] = reactExports.useState([]);
-  const [total, setTotal] = reactExports.useState(0);
-  const [offset, setOffset] = reactExports.useState(0);
-  const [loading, setLoading] = reactExports.useState(false);
-  const [dbError, setDbError] = reactExports.useState(null);
-  const [sorting, setSorting] = reactExports.useState([]);
-  const [copied, setCopied] = reactExports.useState(null);
-  const debounceRef = reactExports.useRef(null);
-  const requestIdRef = reactExports.useRef(0);
-  const doSearch = reactExports.useCallback(async (q2, off, append, t2) => {
-    const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setDbError(null);
-    try {
-      const r2 = await window.electronAPI.search(q2, PAGE_SIZE, off, t2);
-      if (requestId !== requestIdRef.current) return;
-      setTotal(r2.total);
-      setRows((prev) => append ? [...prev, ...r2.rows] : r2.rows);
-      setOffset(off + r2.rows.length);
-    } catch (err) {
-      if (requestId !== requestIdRef.current) return;
-      setDbError(err.message);
-      if (!append) setRows([]);
-      setTotal(0);
-    } finally {
-      if (requestId === requestIdRef.current) setLoading(false);
-    }
-  }, []);
-  reactExports.useEffect(() => {
-    ++requestIdRef.current;
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => {
-      setOffset(0);
-      doSearch(term, 0, false, type);
-    }, DEBOUNCE_MS);
-    return () => {
-      ++requestIdRef.current;
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-    };
-  }, [term, type, doSearch]);
-  const handleLoadMore = () => doSearch(term, offset, true, type);
-  const handleCopy = (row) => {
-    navigator.clipboard.writeText(row.filePath);
-    setCopied(row.id);
-    setTimeout(() => setCopied(null), 1500);
-  };
-  const handleOpenFolder = (row) => {
-    window.electronAPI.openInExplorer(row.filePath);
-  };
-  const columns = reactExports.useMemo(
-    () => [
-      col.accessor("fileName", {
-        header: "文件名",
-        size: 280,
-        cell: (info) => /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "font-mono text-sm text-gray-800 truncate block", title: info.getValue(), children: info.getValue() })
-      }),
-      col.accessor("parentDir", {
-        header: "所在目录",
-        size: 400,
-        cell: (info) => /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-sm text-gray-500 font-mono truncate block", title: info.getValue(), children: info.getValue() })
-      }),
-      col.display({
-        id: "actions",
-        header: "操作",
-        size: 120,
-        cell: ({ row }) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex gap-2", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "button",
-            {
-              onClick: () => handleCopy(row.original),
-              className: "text-xs px-2 py-1 rounded bg-gray-100 hover:bg-blue-100 hover:text-blue-700 transition-colors",
-              title: "复制完整路径",
-              children: copied === row.original.id ? "✓ 已复制" : "📋 复制"
-            }
-          ),
-          /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "button",
-            {
-              onClick: () => handleOpenFolder(row.original),
-              className: "text-xs px-2 py-1 rounded bg-gray-100 hover:bg-gray-200 transition-colors",
-              title: "在资源管理器中打开",
-              children: "📂"
-            }
-          )
-        ] })
-      })
-    ],
-    [copied]
-  );
-  const table = useReactTable({
-    data: rows,
-    columns,
-    state: { sorting },
-    onSortingChange: setSorting,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    manualPagination: true
-  });
-  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "h-full flex flex-col", children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "px-6 pt-6 pb-4 border-b border-gray-200 bg-white", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-xl font-semibold text-gray-900 mb-3", children: "搜索文件" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "flex gap-1 p-1 bg-gray-100 rounded-lg w-fit mb-3", children: ["game", "manga"].map((t2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
-        "button",
-        {
-          onClick: () => setType(t2),
-          className: `px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${type === t2 ? "bg-white text-blue-700 shadow-sm" : "text-gray-500 hover:text-gray-700"}`,
-          children: t2 === "game" ? "🎮 游戏" : "📚 漫画"
-        },
-        t2
-      )) }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "flex gap-3", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "relative flex-1", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "absolute left-3 top-1/2 -translate-y-1/2 text-gray-400", children: "🔍" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "input",
-          {
-            type: "text",
-            value: term,
-            onChange: (e) => setTerm(e.target.value),
-            placeholder: "输入文件名或路径关键词（支持模糊匹配）...",
-            className: "w-full pl-9 pr-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent",
-            autoFocus: true
-          }
-        )
-      ] }) }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "mt-2 flex items-center justify-between", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xs text-gray-500", children: term ? loading ? "搜索中..." : `找到 ${total.toLocaleString()} 条结果` : loading ? "加载中..." : `最近 ${rows.length} 条记录` }),
-        loading && /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xs text-blue-500 animate-pulse", children: "查询中..." })
-      ] })
-    ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "flex-1 overflow-auto", children: dbError ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col items-center justify-center h-full text-gray-400", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-4xl mb-3", children: "🔌" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-red-500 mb-1", children: "无法读取本地索引" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-500 max-w-xl px-6 break-all", children: dbError }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-400 mt-2", children: "请在“本地数据”页面查看存储状态" })
-    ] }) : rows.length === 0 && !loading ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex flex-col items-center justify-center h-full text-gray-400", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-4xl mb-3", children: "🗂" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm", children: term ? "未找到匹配的文件" : "先扫描文件夹，或输入关键词搜索" })
-    ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("table", { className: "w-full text-left border-collapse", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("thead", { className: "sticky top-0 bg-gray-50 border-b border-gray-200 z-10", children: table.getHeaderGroups().map((hg2) => /* @__PURE__ */ jsxRuntimeExports.jsx("tr", { children: hg2.headers.map((header) => /* @__PURE__ */ jsxRuntimeExports.jsx(
-        "th",
-        {
-          style: { width: header.getSize() },
-          onClick: header.column.getToggleSortingHandler(),
-          className: `px-4 py-3 text-xs font-semibold text-gray-600 uppercase tracking-wide select-none ${header.column.getCanSort() ? "cursor-pointer hover:text-gray-900" : ""}`,
-          children: /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "flex items-center gap-1", children: [
-            flexRender(header.column.columnDef.header, header.getContext()),
-            header.column.getIsSorted() === "asc" && " ↑",
-            header.column.getIsSorted() === "desc" && " ↓"
-          ] })
-        },
-        header.id
-      )) }, hg2.id)) }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("tbody", { children: table.getRowModel().rows.map((row, i) => /* @__PURE__ */ jsxRuntimeExports.jsx(
-        "tr",
-        {
-          className: `border-b border-gray-100 hover:bg-blue-50 transition-colors ${i % 2 === 0 ? "bg-white" : "bg-gray-50/50"}`,
-          children: row.getVisibleCells().map((cell) => /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "td",
-            {
-              style: { width: cell.column.getSize(), maxWidth: cell.column.getSize() },
-              className: "px-4 py-2.5 overflow-hidden",
-              children: flexRender(cell.column.columnDef.cell, cell.getContext())
-            },
-            cell.id
-          ))
-        },
-        row.id
-      )) })
-    ] }) }),
-    !dbError && rows.length < total && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "px-6 py-3 border-t border-gray-200 bg-white flex items-center justify-between", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-xs text-gray-500", children: [
-        "显示 ",
-        rows.length.toLocaleString(),
-        " / ",
-        total.toLocaleString(),
-        " 条"
-      ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx(
-        "button",
-        {
-          onClick: handleLoadMore,
-          disabled: loading,
-          className: "px-4 py-1.5 text-sm text-blue-600 border border-blue-200 rounded-md hover:bg-blue-50 disabled:opacity-50 transition-colors",
-          children: loading ? "加载中..." : `加载更多 ${PAGE_SIZE} 条`
-        }
-      )
-    ] })
-  ] });
-}
-function ScanPage() {
-  const [root, setRoot] = reactExports.useState("");
-  const [type, setType] = reactExports.useState("game");
-  const [scanning, setScanning] = reactExports.useState(false);
-  const [progress, setProgress] = reactExports.useState(null);
-  const [logs, setLogs] = reactExports.useState([]);
-  const [confirmClear, setConfirmClear] = reactExports.useState(false);
-  const [error, setError] = reactExports.useState(null);
-  const cleanupRef = reactExports.useRef(null);
-  const handleBrowse = async () => {
-    try {
-      const folder = await window.electronAPI.selectFolder();
-      if (folder) setRoot(folder);
-    } catch (error2) {
-      setError(error2.message);
-    }
-  };
-  const handleScan = async () => {
-    if (!root || scanning) return;
-    setScanning(true);
-    setError(null);
-    setProgress({ count: 0, currentPath: "正在初始化...", skipped: [] });
-    cleanupRef.current = window.electronAPI.onProgress((p2) => setProgress(p2));
-    try {
-      const result = await window.electronAPI.startScan(root, type);
-      if (!result.ok) {
-        setError(result.error || "扫描失败");
-        return;
-      }
-      setLogs((prev) => [
-        {
-          timestamp: (/* @__PURE__ */ new Date()).toLocaleString("zh-CN"),
-          root,
-          type,
-          totalFiles: result.totalFiles ?? 0,
-          skipped: result.skippedPaths ?? [],
-          cancelled: result.cancelled ?? false
-        },
-        ...prev
-      ]);
-    } catch (error2) {
-      setError(error2.message);
-    } finally {
-      cleanupRef.current?.();
-      cleanupRef.current = null;
-      setScanning(false);
-      setProgress(null);
-    }
-  };
-  const handleCancel = () => {
-    window.electronAPI.cancelScan();
-  };
-  const handleClearRoot = async () => {
-    if (!root) return;
-    if (!confirmClear) {
-      setConfirmClear(true);
-      setTimeout(() => setConfirmClear(false), 3e3);
-      return;
-    }
-    setConfirmClear(false);
-    try {
-      const r2 = await window.electronAPI.deleteRoot(root);
-      setError(null);
-      alert(`已清除 ${r2.deletedCount} 条记录`);
-    } catch (error2) {
-      setError(error2.message);
-    }
-  };
+function MetadataEditor({
+  draft,
+  onChange,
+  fileName,
+  categories,
+  onCategory,
+  disabled
+}) {
+  const [showPassword, setShowPassword] = reactExports.useState(false), [analysis, setAnalysis] = reactExports.useState(""), [error, setError] = reactExports.useState("");
+  const active = reactExports.useRef("");
   reactExports.useEffect(() => () => {
-    cleanupRef.current?.();
+    if (active.current) window.electronAPI.cancelAnalysis(active.current);
   }, []);
-  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "h-full flex flex-col p-6 gap-5", children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-xl font-semibold text-gray-900 mb-1", children: "扫描文件夹" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-500", children: "将指定文件夹下所有文件的路径信息保存到本地索引" })
-    ] }),
-    error && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "alert", className: "bg-red-50 border border-red-200 rounded-lg p-4 text-sm text-red-700 break-all", children: error }),
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-white rounded-xl shadow-sm border border-gray-200 p-5 space-y-4", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "block text-sm font-medium text-gray-700 mb-1.5", children: "扫描目录" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex gap-2", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "input",
-            {
-              type: "text",
-              value: root,
-              onChange: (e) => setRoot(e.target.value),
-              placeholder: "输入路径，或点击浏览...",
-              disabled: scanning,
-              className: "flex-1 px-3 py-2 border border-gray-300 rounded-md text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent disabled:bg-gray-50"
-            }
-          ),
-          /* @__PURE__ */ jsxRuntimeExports.jsx(
-            "button",
-            {
-              onClick: handleBrowse,
-              disabled: scanning,
-              className: "px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50 transition-colors",
-              children: "浏览"
-            }
-          )
+  function field(key, value) {
+    onChange((current) => ({
+      ...current,
+      value: {
+        ...current.value,
+        [key]: value
+      }
+    }));
+  }
+  async function analyze() {
+    try {
+      readDraft(draft);
+    } catch (e) {
+      setError(e.message);
+      return;
+    }
+    const id2 = crypto.randomUUID();
+    active.current = id2;
+    setAnalysis(id2);
+    setError("");
+    try {
+      const candidate = await window.electronAPI.analyze(id2, draft.value.rawText, fileName, categories.map((c) => c.name));
+      if (active.current !== id2) return;
+      onChange((current) => {
+        let original;
+        try {
+          original = readDraft(current);
+        } catch {
+          return current;
+        }
+        const merged = mergeCandidate(original, candidate);
+        return {
+          ...current,
+          value: merged,
+          tagsText: original.tags.length ? current.tagsText : merged.tags.join(", "),
+          extraText: JSON.stringify(merged.extra, null, 2)
+        };
+      });
+      if (candidate.category) onCategory?.(candidate.category);
+    } catch (e) {
+      if (active.current === id2) setError(e.message);
+    } finally {
+      if (active.current === id2) {
+        active.current = "";
+        setAnalysis("");
+      }
+    }
+  }
+  let invalidJson = false;
+  try {
+    readDraft(draft);
+  } catch {
+    invalidJson = true;
+  }
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "metadata-form", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("fieldset", { disabled, children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "标题",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: draft.value.title, onChange: (e) => field("title", e.target.value), placeholder: "独立于文件名" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "公司",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: draft.value.company, onChange: (e) => field("company", e.target.value), placeholder: "用于跨库搜索和筛选" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "压缩包密码",
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "input-actions", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: showPassword ? "text" : "password", value: draft.value.password, onChange: (e) => field("password", e.target.value), autoComplete: "off" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => setShowPassword(!showPassword), children: showPassword ? "隐藏" : "显示" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => {
+            void navigator.clipboard.writeText(draft.value.password).catch((e) => setError(e.message));
+          }, children: "复制" })
         ] })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("label", { className: "block text-sm font-medium text-gray-700 mb-1.5", children: "文件类型" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "flex gap-1 p-1 bg-gray-100 rounded-lg w-fit", children: ["game", "manga"].map((t2) => /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "button",
-          {
-            onClick: () => setType(t2),
-            disabled: scanning,
-            className: `px-4 py-1.5 text-sm font-medium rounded-md transition-colors disabled:cursor-not-allowed ${type === t2 ? "bg-white text-blue-700 shadow-sm" : "text-gray-500 hover:text-gray-700"}`,
-            children: t2 === "game" ? "🎮 游戏" : "📚 漫画"
-          },
-          t2
-        )) })
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "标签",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: draft.tagsText, onChange: (e) => onChange((current) => ({
+          ...current,
+          tagsText: e.target.value
+        })), placeholder: "用逗号分隔" })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex gap-3", children: [
-        !scanning ? /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "button",
-          {
-            onClick: handleScan,
-            disabled: !root,
-            className: "px-5 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors",
-            children: "▶ 开始扫描"
-          }
-        ) : /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "button",
-          {
-            onClick: handleCancel,
-            className: "px-5 py-2 text-sm font-medium text-white bg-red-500 rounded-md hover:bg-red-600 transition-colors",
-            children: "⏹ 停止扫描"
-          }
-        ),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "button",
-          {
-            onClick: handleClearRoot,
-            disabled: !root || scanning,
-            className: `px-4 py-2 text-sm font-medium rounded-md border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${confirmClear ? "bg-red-50 text-red-700 border-red-300 hover:bg-red-100" : "text-gray-600 border-gray-300 hover:bg-gray-50"}`,
-            children: confirmClear ? "⚠️ 再次点击确认清除" : "🗑 清除该目录记录"
-          }
-        )
-      ] })
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "说明",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", { rows: 3, value: draft.value.description, onChange: (e) => field("description", e.target.value) })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "用户原文",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", { rows: 5, value: draft.value.rawText, onChange: (e) => field("rawText", e.target.value), placeholder: "粘贴资料介绍；原文完整保留" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", disabled: !!analysis, onClick: () => void analyze(), children: analysis ? "正在分析…" : "用模型辅助填写" }),
+        analysis && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { type: "button", onClick: () => window.electronAPI.cancelAnalysis(analysis), children: "取消分析" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: "仅发送原文、文件名和分类名称。候选只补充空白字段，归档前可继续编辑。" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "扩展信息（JSON 对象）",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("textarea", { className: "code", rows: 5, value: draft.extraText, onChange: (e) => onChange((current) => ({
+          ...current,
+          extraText: e.target.value
+        })), "aria-invalid": invalidJson })
+      ] }),
+      invalidJson && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", role: "alert", children: "扩展信息格式错误，输入已保留；请填写合法 JSON 对象。" })
     ] }),
-    scanning && progress && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-blue-50 border border-blue-200 rounded-xl p-4 space-y-2", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center justify-between", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-sm font-medium text-blue-800", children: "扫描进行中..." }),
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-sm text-blue-600 font-mono", children: [
-          progress.count.toLocaleString(),
-          " 个文件"
+    error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", role: "alert", children: error })
+  ] });
+}
+function IndexedFilesPanel({
+  asset,
+  initialTerm,
+  busy,
+  onClose
+}) {
+  const [term, setTerm] = reactExports.useState(initialTerm), [offset, setOffset] = reactExports.useState(0), [page, setPage] = reactExports.useState({
+    rows: [],
+    total: 0
+  }), [loading, setLoading] = reactExports.useState(false), [error, setError] = reactExports.useState("");
+  reactExports.useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    const timer = setTimeout(() => {
+      void window.electronAPI.indexedFiles(asset.id, term, 50, offset).then((page2) => {
+        if (!cancelled) setPage(page2);
+      }).catch((e) => {
+        if (!cancelled) setError(e.message);
+      }).finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [asset.id, term, offset]);
+  async function open(file, locate = false) {
+    setError("");
+    try {
+      await (locate ? window.electronAPI.locateIndexedFile(file.id) : window.electronAPI.openIndexedFile(file.id));
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "modal indexed-files-panel", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row between", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "文件夹内文件" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { children: [
+          asset.libraryName,
+          " / ",
+          asset.categoryName,
+          " / ",
+          asset.fileName
         ] })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "w-full h-1.5 bg-blue-200 rounded-full overflow-hidden", children: /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "h-full bg-blue-500 rounded-full animate-[progress_1.5s_ease-in-out_infinite]", style: { width: "40%" } }) }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-blue-600 font-mono truncate", children: progress.currentPath }),
-      progress.skipped.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { className: "text-xs text-amber-600", children: [
-        "⚠️ 已跳过 ",
-        progress.skipped.length,
-        " 个无权限目录"
-      ] })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: onClose, children: "关闭" })
     ] }),
-    logs.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex-1 overflow-y-auto", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { className: "text-sm font-medium text-gray-700 mb-2", children: "扫描历史" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "space-y-2", children: logs.map((log, i) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-white border border-gray-200 rounded-lg p-3", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-start justify-between gap-3", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex-1 min-w-0", children: [
-            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex items-center gap-2 mb-0.5", children: [
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: `text-xs font-medium ${log.cancelled ? "text-amber-600" : "text-green-600"}`, children: log.cancelled ? "⚠️ 已中止" : "✅ 完成" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-500", children: log.type === "game" ? "🎮 游戏" : "📚 漫画" }),
-              /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "text-xs text-gray-400", children: log.timestamp })
-            ] }),
-            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-mono text-gray-700 truncate", children: log.root })
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "text-sm font-medium text-gray-900 flex-shrink-0", children: [
-            log.totalFiles.toLocaleString(),
-            " 个文件"
-          ] })
+    /* @__PURE__ */ jsxRuntimeExports.jsx("input", { "aria-label": "搜索文件夹内文件", placeholder: "按内部文件名或相对路径查找；留空查看全部", value: term, onChange: (e) => {
+      setTerm(e.target.value);
+      setOffset(0);
+    } }),
+    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: "文件夹信息统一管理。内部文件支持系统打开和定位；在资源管理器修改后，可通过详情页“更新内部文件索引”刷新。" }),
+    error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", role: "alert", children: error }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "indexed-file-list", children: [
+      page.rows.map((file) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "indexed-file-row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: file.fileName }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: file.relativePath })
         ] }),
-        log.skipped.length > 0 && /* @__PURE__ */ jsxRuntimeExports.jsxs("details", { className: "mt-2", children: [
-          /* @__PURE__ */ jsxRuntimeExports.jsxs("summary", { className: "text-xs text-amber-600 cursor-pointer", children: [
-            "⚠️ ",
-            log.skipped.length,
-            " 个目录无权限访问"
-          ] }),
-          /* @__PURE__ */ jsxRuntimeExports.jsx("ul", { className: "mt-1 space-y-0.5", children: log.skipped.map((p2, j) => /* @__PURE__ */ jsxRuntimeExports.jsx("li", { className: "text-xs font-mono text-gray-500 truncate", children: p2 }, j)) })
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || asset.state === "deleted", onClick: () => void open(file), children: "打开文件" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || asset.state === "deleted", onClick: () => void open(file, true), children: "定位文件" })
         ] })
-      ] }, i)) })
+      ] }, file.id)),
+      !loading && !page.total && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "没有匹配的内部文件。可调整关键词，或更新该文件夹的内部文件索引。" })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("footer", { className: "pagination", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: loading ? "搜索中…" : page.total + " 个内部文件" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: loading || !offset, onClick: () => setOffset(Math.max(0, offset - 50)), children: "上一页" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: loading || offset + 50 >= page.total, onClick: () => setOffset(offset + 50), children: "下一页" })
+      ] })
+    ] })
+  ] }) });
+}
+function SettingsPage({
+  snapshot,
+  refresh,
+  onError
+}) {
+  const [config, setConfig] = reactExports.useState(null), [baseUrl, setBaseUrl] = reactExports.useState(""), [model, setModel] = reactExports.useState(""), [apiKey, setApiKey] = reactExports.useState(""), [clearKey, setClearKey] = reactExports.useState(false), [message, setMessage] = reactExports.useState(""), [saving, setSaving] = reactExports.useState(false);
+  reactExports.useEffect(() => {
+    void window.electronAPI.getLLMConfig().then((c) => {
+      setConfig(c);
+      setBaseUrl(c.baseUrl);
+      setModel(c.model);
+    }).catch((e) => onError(e.message));
+  }, []);
+  async function save() {
+    setSaving(true);
+    setMessage("");
+    try {
+      const c = await window.electronAPI.saveLLMConfig({
+        baseUrl,
+        model,
+        apiKey: apiKey || void 0,
+        clearKey
+      });
+      setConfig(c);
+      setApiKey("");
+      setClearKey(false);
+      setMessage("配置已保存");
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "settings-content", children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "设置" }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "card", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "本地数据" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "SQLite 保存所有资料库的记录，文件保存在各自的资料库目录中。" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: snapshot.storage.dbPath }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { children: [
+        snapshot.storage.totalRecords.toLocaleString(),
+        " 个文件 · ",
+        snapshot.storage.legacyRecords.toLocaleString(),
+        " 条旧索引"
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => {
+        void window.electronAPI.openDataDirectory().catch((e) => onError(e.message));
+      }, children: "打开数据目录" })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "card", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "资料库状态" }),
+      snapshot.libraries.map((l2) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "library-status", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: l2.name }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: l2.root }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: l2.available ? "success" : "error", children: l2.available ? "可用" : "不可用：" + l2.error })
+      ] }, l2.id)),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => void refresh(), children: "重新检查" })
+    ] }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "card", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "可选模型服务" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "支持 OpenAI 兼容的云端或本机服务；所有文件管理功能均可手动使用。" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "Base URL",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: baseUrl, onChange: (e) => setBaseUrl(e.target.value), placeholder: "http://localhost:1234/v1" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "模型名",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: model, onChange: (e) => setModel(e.target.value) })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "API Key",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: "password", value: apiKey, onChange: (e) => setApiKey(e.target.value), placeholder: config?.hasKey ? "已设置；留空保留现有密钥" : "本机服务可留空", autoComplete: "off" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "checkbox", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: "checkbox", checked: clearKey, onChange: (e) => setClearKey(e.target.checked) }),
+        "清除已保存的密钥"
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: config?.keyStorage === "encrypted" ? "密钥已由系统加密保存。" : config?.keyStorage === "session" ? "系统加密不可用，密钥只保留在当前会话。" : "尚未设置密钥。" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "primary", disabled: saving, onClick: () => void save(), children: "保存模型配置" }),
+      message && /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { className: "success", children: [
+        " ",
+        message
+      ] })
     ] })
   ] });
 }
-function SettingsPage() {
-  const [info, setInfo] = reactExports.useState(null);
-  const [loading, setLoading] = reactExports.useState(false);
-  const [error, setError] = reactExports.useState(null);
+const stageNames = {
+  planned: "准备目标",
+  "target-created": "复制与校验",
+  ready: "等待提交",
+  committed: "已归档",
+  "pending-cleanup": "源文件待清理",
+  done: "完成",
+  failed: "失败",
+  cancelled: "已取消",
+  "needs-review": "需要检查"
+};
+const stateNames = {
+  active: "可用",
+  missing: "文件缺失",
+  "pending-cleanup": "源文件待清理",
+  deleted: "已删除"
+};
+const sizeText = (n2) => n2 >= 1024 ** 3 ? (n2 / 1024 ** 3).toFixed(2) + " GB" : n2 >= 1024 ** 2 ? (n2 / 1024 ** 2).toFixed(1) + " MB" : n2 >= 1024 ? (n2 / 1024).toFixed(1) + " KB" : n2 + " B";
+function App() {
+  const [snapshot, setSnapshot] = reactExports.useState(null), [page, setPage] = reactExports.useState("library"), [error, setError] = reactExports.useState(""), [working, setWorking] = reactExports.useState(false);
+  const [term, setTerm] = reactExports.useState(""), [scope, setScope] = reactExports.useState("all"), [category, setCategory] = reactExports.useState(""), [company, setCompany] = reactExports.useState(""), [companies, setCompanies] = reactExports.useState([]), [offset, setOffset] = reactExports.useState(0), [includeDeleted, setIncludeDeleted] = reactExports.useState(false);
+  const [results, setResults] = reactExports.useState({
+    rows: [],
+    total: 0
+  }), [legacy, setLegacy] = reactExports.useState({
+    rows: [],
+    total: 0
+  }), [loading, setLoading] = reactExports.useState(false), [revision, setRevision] = reactExports.useState(0);
+  const [selected, setSelected] = reactExports.useState(null), [draft, setDraft] = reactExports.useState(makeDraft()), [fileName, setFileName] = reactExports.useState(""), [detailCategory, setDetailCategory] = reactExports.useState(0), [deleteConfirm, setDeleteConfirm] = reactExports.useState(false);
+  const [queue, setQueue] = reactExports.useState([]), [queueId, setQueueId] = reactExports.useState(""), [showQueue, setShowQueue] = reactExports.useState(false), [activeTask, setActiveTask] = reactExports.useState(null);
+  const [createOpen, setCreateOpen] = reactExports.useState(false), [root, setRoot] = reactExports.useState(""), [libraryName, setLibraryName] = reactExports.useState(""), [categoryOpen, setCategoryOpen] = reactExports.useState(false), [categoryName, setCategoryName] = reactExports.useState(""), [newCategoryLibrary, setNewCategoryLibrary] = reactExports.useState(0);
+  const [context, setContext] = reactExports.useState(null), [dragging, setDragging] = reactExports.useState(false);
+  const [filesPanel, setFilesPanel] = reactExports.useState(null);
+  const searchVersion = reactExports.useRef(0), selectionVersion = reactExports.useRef(0);
+  const busy = working || !!snapshot?.busy;
   const refresh = reactExports.useCallback(async () => {
-    setLoading(true);
-    setError(null);
     try {
-      setInfo(await window.electronAPI.getStorageInfo());
-    } catch (error2) {
-      setError(error2.message);
-    } finally {
-      setLoading(false);
+      const s = await window.electronAPI.snapshot();
+      setSnapshot(s);
+      if (s.error) setError(s.error);
+    } catch (e) {
+      setError(e.message);
     }
   }, []);
   reactExports.useEffect(() => {
     void refresh();
+    const timer = setInterval(() => void refresh(), 5e3);
+    const unsubscribe = window.electronAPI.onTask((t2) => {
+      setActiveTask(t2);
+      void refresh();
+    });
+    return () => {
+      clearInterval(timer);
+      unsubscribe();
+    };
   }, [refresh]);
-  const openDirectory = async () => {
+  reactExports.useEffect(() => {
+    void window.electronAPI.companies().then(setCompanies).catch(() => {
+    });
+  }, [snapshot?.storage.totalRecords, revision]);
+  reactExports.useEffect(() => {
+    const version = ++searchVersion.current;
+    if (!snapshot?.storage.ready || snapshot.error || page === "settings") return;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      const request = page === "legacy" ? window.electronAPI.legacy(term, 50, offset).then((r2) => {
+        if (version === searchVersion.current) setLegacy(r2);
+      }) : window.electronAPI.search({
+        term,
+        libraryId: scope === "all" ? void 0 : Number(scope),
+        category,
+        company,
+        limit: 50,
+        offset,
+        includeDeleted
+      }).then((r2) => {
+        if (version === searchVersion.current) setResults(r2);
+      });
+      void request.catch((e) => {
+        if (version === searchVersion.current) setError(e.message);
+      }).finally(() => {
+        if (version === searchVersion.current) setLoading(false);
+      });
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      searchVersion.current++;
+    };
+  }, [term, scope, category, company, offset, includeDeleted, page, revision, snapshot?.storage.ready]);
+  async function run(work) {
+    setWorking(true);
+    setError("");
     try {
-      await window.electronAPI.openDataDirectory();
-    } catch (error2) {
-      setError(error2.message);
+      await work();
+      setRevision((r2) => r2 + 1);
+      await refresh();
+    } catch (e) {
+      setError(e.message);
+      await refresh();
+    } finally {
+      setWorking(false);
     }
-  };
-  return /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "h-full overflow-y-auto p-8", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "max-w-2xl", children: [
-    /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { className: "text-xl font-semibold text-gray-900 mb-1", children: "本地数据" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm text-gray-500 mb-6", children: "文件索引自动保存在本机，无需配置数据库连接。" }),
-    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-5", children: [
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-medium text-gray-700 mb-1", children: "存储状态" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: `text-sm ${info?.ready ? "text-green-700" : "text-red-600"}`, children: loading ? "正在检查..." : info?.ready ? "本地存储已就绪" : "本地存储不可用" })
+  }
+  function select(a) {
+    selectionVersion.current++;
+    setSelected(a);
+    setDraft(makeDraft(a));
+    setFileName(a.fileName);
+    setDetailCategory(a.categoryId);
+    setDeleteConfirm(false);
+  }
+  async function detail(id2) {
+    const version = ++selectionVersion.current;
+    try {
+      const a = await window.electronAPI.asset(id2);
+      if (version === selectionVersion.current) select(a);
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  const currentLibrary = snapshot?.libraries.find((l2) => l2.id === snapshot.currentLibraryId);
+  const queueItem = queue.find((q2) => q2.id === queueId) || queue.find((q2) => q2.status !== "done");
+  async function enqueue(paths) {
+    if (!paths.length) return;
+    if (!currentLibrary) {
+      setError("请先设置当前资料库再导入文件");
+      setCreateOpen(true);
+      return;
+    }
+    if (!currentLibrary.available) {
+      setError("当前资料库不可用，请检查目录或切换资料库");
+      return;
+    }
+    await run(async () => {
+      const prepared = await window.electronAPI.prepareImport(currentLibrary.id, paths);
+      const additions = [];
+      for (const p2 of prepared) {
+        if (p2.existing) {
+          select(p2.existing);
+          continue;
+        }
+        additions.push({
+          ...p2,
+          id: crypto.randomUUID(),
+          libraryId: currentLibrary.id,
+          draft: makeDraft(),
+          categoryEdited: false,
+          status: "ready"
+        });
+      }
+      setQueue((current) => [...current, ...additions.filter((a) => !current.some((q2) => q2.source === a.source && q2.status !== "done"))]);
+      if (additions.length) {
+        setQueueId(additions[0].id);
+        setShowQueue(true);
+      }
+    });
+  }
+  function updateQueue(id2, update) {
+    setQueue((current) => current.map((q2) => q2.id === id2 ? update(q2) : q2));
+  }
+  async function commitQueue(q2) {
+    let value;
+    try {
+      value = readDraft(q2.draft);
+    } catch (e) {
+      setError(e.message);
+      return;
+    }
+    const taskId = crypto.randomUUID();
+    setActiveTask(null);
+    updateQueue(q2.id, (current) => ({
+      ...current,
+      status: "working",
+      taskId,
+      error: void 0
+    }));
+    await run(async () => {
+      try {
+        const a = await window.electronAPI.importFile(taskId, q2.libraryId, q2.source, q2.categoryId, value);
+        updateQueue(q2.id, (current) => ({
+          ...current,
+          status: "done",
+          assetId: a.id
+        }));
+        select(a);
+        const next = queue.find((item) => item.id !== q2.id && item.status !== "done");
+        if (next) setQueueId(next.id);
+      } catch (e) {
+        updateQueue(q2.id, (current) => ({
+          ...current,
+          status: "error",
+          error: e.message
+        }));
+        throw e;
+      }
+    });
+  }
+  function suggestCategory(name, categories, set, edited) {
+    const c = categories.find((c2) => c2.name === name);
+    if (!c) {
+      setError("模型建议了未知分类“" + name + "”，请选择已有分类或使用“新增分类”显式创建");
+      return;
+    }
+    if (!edited) set(c.id);
+  }
+  const categoriesFor = (id2) => snapshot?.categories.filter((c) => c.libraryId === id2) || [];
+  async function open(a, locate = false) {
+    try {
+      await (locate ? window.electronAPI.locateAsset(a.id) : window.electronAPI.openAsset(a.id));
+    } catch (e) {
+      setError(e.message);
+      setRevision((r2) => r2 + 1);
+      await detail(a.id);
+      await refresh();
+    }
+  }
+  async function openIndexed(file, locate = false) {
+    try {
+      await (locate ? window.electronAPI.locateIndexedFile(file.id) : window.electronAPI.openIndexedFile(file.id));
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+  const total = page === "legacy" ? legacy.total : results.total;
+  return /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "app", onDragOver: (e) => {
+    if (e.dataTransfer.types.includes("Files")) {
+      e.preventDefault();
+      setDragging(true);
+    }
+  }, onDragLeave: (e) => {
+    if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false);
+  }, onDrop: (e) => {
+    e.preventDefault();
+    setDragging(false);
+    const paths = Array.from(e.dataTransfer.files).map((f2) => window.electronAPI.pathForFile(f2)).filter(Boolean);
+    if (!busy) void enqueue(paths);
+  }, children: [
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("aside", { className: "sidebar", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "brand", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { className: "brand-symbol", children: "F" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: "FileM" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("small", { children: "本地资料库" })
+        ] })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-medium text-gray-700 mb-1", children: "索引文件位置" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-mono text-gray-600 break-all select-text", children: info?.dbPath || "—" })
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "library-selector", children: [
+        "当前资料库",
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("select", { "aria-label": "当前资料库", disabled: busy, value: snapshot?.currentLibraryId || "", onChange: (e) => void run(async () => {
+          await window.electronAPI.switchLibrary(Number(e.target.value));
+        }), children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "", disabled: true, children: "选择资料库" }),
+          snapshot?.libraries.map((l2) => /* @__PURE__ */ jsxRuntimeExports.jsxs("option", { value: l2.id, children: [
+            l2.name,
+            l2.available ? "" : "（不可用）"
+          ] }, l2.id))
+        ] })
       ] }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-sm font-medium text-gray-700 mb-1", children: "已保存文件" }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-2xl font-semibold text-gray-900", children: info?.ready ? info.totalRecords.toLocaleString() : "—" })
+      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "sidebar-button", disabled: busy, onClick: () => {
+        setCreateOpen(true);
+        setRoot("");
+        setLibraryName("");
+      }, children: "＋ 登记资料库" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("nav", { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { className: page === "library" ? "active" : "", onClick: () => {
+          setPage("library");
+          setOffset(0);
+        }, children: [
+          "资料搜索",
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: snapshot?.storage.totalRecords.toLocaleString() })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { className: page === "legacy" ? "active" : "", onClick: () => {
+          setPage("legacy");
+          setOffset(0);
+        }, children: [
+          "旧索引",
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: snapshot?.storage.legacyRecords.toLocaleString() })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: page === "settings" ? "active" : "", onClick: () => setPage("settings"), children: "设置" })
       ] }),
-      (error || info?.error) && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { role: "alert", className: "text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 break-all", children: error || info?.error }),
-      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "flex gap-3", children: [
-        /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "button",
-          {
-            onClick: openDirectory,
-            disabled: !info?.ready,
-            className: "px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50",
-            children: "打开数据目录"
-          }
-        ),
-        /* @__PURE__ */ jsxRuntimeExports.jsx(
-          "button",
-          {
-            onClick: refresh,
-            disabled: loading,
-            className: "px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50",
-            children: "刷新"
-          }
-        )
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sidebar-section", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row between", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("small", { children: "分类" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { title: "新增分类", disabled: busy || !currentLibrary?.available, onClick: () => {
+            setNewCategoryLibrary(currentLibrary.id);
+            setCategoryOpen(true);
+            setCategoryName("");
+          }, children: "＋" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "category-button " + (!category ? "selected" : ""), onClick: () => {
+          setCategory("");
+          setOffset(0);
+          setPage("library");
+        }, children: "全部分类" }),
+        [...new Set((scope === "all" ? snapshot?.categories : snapshot?.categories.filter((c) => c.libraryId === Number(scope)))?.map((c) => c.name))].map((n2) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "category-button " + (category === n2 ? "selected" : ""), onClick: () => {
+          setCategory(n2);
+          setOffset(0);
+          setPage("library");
+        }, children: n2 }, n2))
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "sidebar-bottom", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { onClick: () => setShowQueue(true), children: [
+          "导入队列 ",
+          /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: queue.filter((q2) => q2.status !== "done").length })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("small", { className: snapshot?.storage.ready ? "success" : "error", children: snapshot?.storage.ready ? "● 本地存储已就绪" : "● 本地存储不可用" })
       ] })
     ] }),
-    /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "text-xs text-gray-500 mt-4", children: "数据保存在应用目录的 data 文件夹内。若目录没有写入权限，请将应用安装到可写的目录后重新启动。" })
-  ] }) });
-}
-function App() {
-  const [page, setPage] = reactExports.useState("search");
-  return /* @__PURE__ */ jsxRuntimeExports.jsxs(Layout, { currentPage: page, onNavigate: setPage, children: [
-    page === "search" && /* @__PURE__ */ jsxRuntimeExports.jsx(SearchPage, {}),
-    page === "scan" && /* @__PURE__ */ jsxRuntimeExports.jsx(ScanPage, {}),
-    page === "settings" && /* @__PURE__ */ jsxRuntimeExports.jsx(SettingsPage, {})
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "workspace", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("header", { className: "topbar", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h1", { children: page === "library" ? "资料搜索" : page === "legacy" ? "旧索引" : "资料库设置" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: page === "library" ? "跨资料库查找资料，双击打开文件或文件夹" : page === "legacy" ? "原扫描记录只读保留，选择文件后可进入新导入流程" : "管理本地存储与可选模型服务" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "primary", disabled: busy || !currentLibrary?.available, onClick: () => {
+            void window.electronAPI.selectFiles().then(enqueue).catch((e) => setError(e.message));
+          }, children: "＋ 导入文件" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || !currentLibrary?.available, onClick: () => {
+            void window.electronAPI.selectFolder().then((p2) => p2 ? enqueue([p2]) : void 0).catch((e) => setError(e.message));
+          }, children: "导入文件夹" })
+        ] })
+      ] }),
+      error && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "global-error", role: "alert", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: error }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { "aria-label": "关闭提示", onClick: () => setError(""), children: "×" })
+      ] }),
+      !snapshot ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "empty", children: "正在读取本地资料库…" }) : !snapshot.storage.ready || snapshot.error ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "empty", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "本地数据不可用" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: snapshot.error || snapshot.storage.error }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: snapshot.storage.dbPath }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => void refresh(), children: "重新检查" })
+      ] }) : !snapshot.libraries.length && page !== "legacy" && page !== "settings" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "empty", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "empty-icon", children: "＋" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "建立你的第一个资料库" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "选择一个空目录，再导入文件并填写资料信息。" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "primary", onClick: () => setCreateOpen(true), children: "设置资料库根目录" })
+      ] }) : page === "settings" ? /* @__PURE__ */ jsxRuntimeExports.jsx(SettingsPage, { snapshot, refresh, onError: setError }) : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "search-toolbar", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("input", { className: "search-input", "aria-label": "搜索资料", placeholder: "搜索文件名、标题、公司、标签或原文…", value: term, onChange: (e) => {
+            setTerm(e.target.value);
+            setOffset(0);
+          } }),
+          page === "library" && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("select", { "aria-label": "搜索资料库范围", value: scope, onChange: (e) => {
+              setScope(e.target.value);
+              setOffset(0);
+            }, children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "all", children: "全部资料库" }),
+              snapshot.libraries.map((l2) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: l2.id, children: l2.name }, l2.id))
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("select", { "aria-label": "公司筛选", value: company, onChange: (e) => {
+              setCompany(e.target.value);
+              setOffset(0);
+            }, children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: "", children: "全部公司" }),
+              companies.map((c) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: c, children: c }, c))
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "checkbox", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: "checkbox", checked: includeDeleted, onChange: (e) => {
+                setIncludeDeleted(e.target.checked);
+                setOffset(0);
+              } }),
+              "含已删除"
+            ] })
+          ] })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "content-split", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "results-pane", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "result-summary", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+                loading ? "搜索中…" : total.toLocaleString() + " 个结果",
+                category && page === "library" ? " · " + category : ""
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => {
+                setRevision((r2) => r2 + 1);
+                void refresh();
+              }, children: "刷新" })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "table-scroll", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("table", { children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("thead", { children: /* @__PURE__ */ jsxRuntimeExports.jsxs("tr", { children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("th", { children: "资料 / 标题" }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("th", { children: page === "legacy" ? "原分类" : "资料库 / 分类" }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("th", { children: page === "legacy" ? "扫描时间" : "公司" }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("th", { children: page === "legacy" ? "导入" : "大小 / 状态" })
+                ] }) }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("tbody", { children: page === "legacy" ? legacy.rows.map((r2) => /* @__PURE__ */ jsxRuntimeExports.jsxs("tr", { children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("td", { children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: r2.fileName }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("small", { children: r2.filePath })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: r2.type }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: r2.scannedAt.slice(0, 10) }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || !currentLibrary?.available, onClick: () => void enqueue([r2.filePath]), children: "导入" }) })
+                ] }, r2.id)) : results.rows.map((a) => /* @__PURE__ */ jsxRuntimeExports.jsxs("tr", { tabIndex: 0, className: selected?.id === a.id ? "selected" : "", onClick: () => select(a), onDoubleClick: () => void open(a), onKeyDown: (e) => {
+                  if (e.key === "Enter" && e.target === e.currentTarget) void open(a);
+                }, onContextMenu: (e) => {
+                  e.preventDefault();
+                  select(a);
+                  setContext({
+                    x: Math.min(e.clientX, window.innerWidth - 220),
+                    y: Math.min(e.clientY, window.innerHeight - 310),
+                    asset: a
+                  });
+                }, children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("td", { children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: a.title || a.fileName }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("small", { children: [
+                      a.kind === "directory" ? "文件夹 · " : "",
+                      a.fileName
+                    ] }),
+                    !!a.matchedFileCount && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "file-match-preview", children: [
+                      /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+                        "命中 ",
+                        a.matchedFileCount,
+                        " 个内部文件"
+                      ] }),
+                      a.matchedFiles?.slice(0, 3).map((file) => /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: file.relativePath }, file.id)),
+                      /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: (e) => {
+                        e.stopPropagation();
+                        setFilesPanel({
+                          asset: a,
+                          term
+                        });
+                      }, onDoubleClick: (e) => e.stopPropagation(), children: "查看命中文件" })
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("td", { children: [
+                    a.libraryName,
+                    /* @__PURE__ */ jsxRuntimeExports.jsxs("small", { children: [
+                      a.categoryName,
+                      snapshot.libraries.find((l2) => l2.id === a.libraryId)?.available ? "" : " · 库不可用"
+                    ] })
+                  ] }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("td", { children: a.company || "—" }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("td", { children: [
+                    sizeText(a.size),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("small", { className: a.state === "active" ? "" : "warning", children: stateNames[a.state] })
+                  ] })
+                ] }, a.id)) })
+              ] }),
+              !loading && !total && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "empty compact", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "没有找到文件" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "调整搜索条件，或拖拽文件到窗口开始导入。" })
+              ] })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("footer", { className: "pagination", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+                total ? offset + 1 : 0,
+                "–",
+                Math.min(offset + 50, total),
+                " / ",
+                total.toLocaleString()
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: offset === 0 || loading, onClick: () => setOffset(Math.max(0, offset - 50)), children: "上一页" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: offset + 50 >= total || loading, onClick: () => setOffset(offset + 50), children: "下一页" })
+              ] })
+            ] })
+          ] }),
+          page === "library" && /* @__PURE__ */ jsxRuntimeExports.jsx("aside", { className: "detail-pane", children: selected ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "detail-heading", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("small", { children: [
+                selected.libraryName,
+                " / ",
+                selected.categoryName
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: selected.title || selected.fileName }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: selected.relativePath }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { children: [
+                selected.kind === "directory" ? "文件夹 · " : "",
+                sizeText(selected.size),
+                " · ",
+                stateNames[selected.state]
+              ] })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void open(selected), children: selected.kind === "directory" ? "打开文件夹" : "打开" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void open(selected, true), children: "定位" })
+            ] }),
+            selected.kind === "directory" && /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "folder-index-controls", children: [
+              !!selected.matchedFileCount && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "命中的内部文件" }),
+                selected.matchedFiles?.map((file) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "detail-file-match", children: [
+                  /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: file.relativePath }),
+                  /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void openIndexed(file), children: "打开文件" }),
+                    /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void openIndexed(file, true), children: "定位文件" })
+                  ] })
+                ] }, file.id))
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setFilesPanel({
+                  asset: selected,
+                  term: selected.matchedFileCount ? term : ""
+                }), children: selected.matchedFileCount ? "全部命中文件（" + selected.matchedFileCount + "）" : "查看内部文件索引" }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void run(async () => {
+                  select(await window.electronAPI.refreshFolderIndex(selected.id));
+                }), children: "更新内部文件索引" })
+              ] })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(MetadataEditor, { draft, onChange: (update) => setDraft(update), fileName: selected.fileName, categories: categoriesFor(selected.libraryId), disabled: busy, onCategory: (name) => {
+              if (!categoriesFor(selected.libraryId).some((c) => c.name === name)) setError("模型建议分类“" + name + "”，请通过新增分类显式创建；信息分析不会移动文件");
+            } }, selected.id),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "primary full", disabled: busy, onClick: () => void run(async () => {
+              select(await window.electronAPI.editAsset(selected.id, readDraft(draft)));
+            }), children: "保存信息" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "file-controls", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "文件位置" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+                "文件名",
+                /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: fileName, onChange: (e) => setFileName(e.target.value), disabled: busy })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+                "分类",
+                /* @__PURE__ */ jsxRuntimeExports.jsx("select", { value: detailCategory, onChange: (e) => setDetailCategory(Number(e.target.value)), disabled: busy, children: categoriesFor(selected.libraryId).map((c) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: c.id, children: c.name }, c.id)) })
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void run(async () => {
+                select(await window.electronAPI.relocate(crypto.randomUUID(), selected.id, detailCategory, fileName));
+              }), children: "应用文件名和分类" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: "只保存信息不会移动文件。同名自动增加数字后缀。" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "danger", disabled: busy || selected.state === "deleted", onClick: () => setDeleteConfirm(true), children: "移入回收站" })
+            ] })
+          ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "empty compact", children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "文件详情" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "选择文件查看与编辑信息" })
+          ] }) })
+        ] })
+      ] }),
+      !!snapshot?.tasks.length && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "task-strip", children: [
+        [...snapshot.tasks.filter((t2) => t2.id === activeTask?.id), ...snapshot.tasks.filter((t2) => t2.id !== activeTask?.id)].slice(0, 3).map((t2) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+            t2.asset.fileName,
+            " · ",
+            stageNames[t2.stage],
+            " ",
+            t2.progress && " · " + t2.progress.completed + "/" + t2.progress.total,
+            " ",
+            t2.error && "：" + t2.error
+          ] }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy, onClick: () => void run(() => window.electronAPI.retryTask(t2.id)), children: "核验并重试" }),
+          busy && activeTask?.id === t2.id && t2.kind !== "delete" && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => window.electronAPI.cancelTask(t2.id), children: "取消操作" }),
+          t2.assetId && /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => {
+            void detail(t2.assetId);
+            setPage("library");
+          }, children: "查看文件" })
+        ] }, t2.id)),
+        snapshot.tasks.length > 3 && /* @__PURE__ */ jsxRuntimeExports.jsxs("small", { children: [
+          "另有 ",
+          snapshot.tasks.length - 3,
+          " 个待处理任务；处理后会继续显示。"
+        ] })
+      ] })
+    ] }),
+    dragging && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "drop-overlay", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: "放入文件或文件夹，加入导入队列" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("span", { children: currentLibrary?.name || "请先建立资料库" })
+    ] }),
+    context && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "context-backdrop", onClick: () => setContext(null), onContextMenu: (e) => {
+      e.preventDefault();
+      setContext(null);
+    }, children: /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "context-menu", role: "menu", style: {
+      left: context.x,
+      top: context.y
+    }, onClick: (e) => e.stopPropagation(), children: [context.asset.kind === "directory" ? "打开文件夹" : "打开", "在资源管理器 / Finder 中定位", "重命名", "修改信息", "换分类", "删除"].map((label, i) => /* @__PURE__ */ jsxRuntimeExports.jsx("button", { role: "menuitem", disabled: busy || context.asset.state === "deleted" && i !== 3, onClick: () => {
+      const a = context.asset;
+      select(a);
+      setContext(null);
+      if (i < 2) void open(a, i === 1);
+      else if (i === 5) setDeleteConfirm(true);
+      else {
+        setTimeout(() => document.querySelector(i === 2 ? ".file-controls input" : i === 4 ? ".file-controls select" : ".metadata-form input")?.focus(), 0);
+      }
+    }, children: label }, label)) }) }),
+    filesPanel && /* @__PURE__ */ jsxRuntimeExports.jsx(IndexedFilesPanel, { asset: filesPanel.asset, initialTerm: filesPanel.term, busy, onClose: () => setFilesPanel(null) }, filesPanel.asset.id),
+    createOpen && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "modal small", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "登记资料库" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "新资料库使用空目录。已登记的目录可直接重新打开。" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "根目录",
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "input-actions", children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: root, onChange: (e) => setRoot(e.target.value), placeholder: "选择目录" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy, onClick: () => {
+            void window.electronAPI.selectFolder().then((p2) => {
+              if (p2) setRoot(p2);
+            }).catch((e) => setError(e.message));
+          }, children: "选择" })
+        ] })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "资料库名称",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: libraryName, onChange: (e) => setLibraryName(e.target.value), placeholder: "默认使用目录名称" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: "归档结构：根目录 / 分类 / 文件或文件夹" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "primary", disabled: busy || !root, onClick: () => void run(async () => {
+          await window.electronAPI.createLibrary(root, libraryName);
+          setCreateOpen(false);
+        }), children: "登记并使用" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy, onClick: () => setCreateOpen(false), children: "关闭" })
+      ] }),
+      error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", children: error })
+    ] }) }),
+    categoryOpen && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "modal small", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "新增分类" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: snapshot?.libraries.find((l2) => l2.id === newCategoryLibrary)?.name }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+        "分类名称",
+        /* @__PURE__ */ jsxRuntimeExports.jsx("input", { value: categoryName, onChange: (e) => setCategoryName(e.target.value), autoFocus: true })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "primary", disabled: busy || !categoryName, onClick: () => void run(async () => {
+          await window.electronAPI.addCategory(newCategoryLibrary, categoryName);
+          setCategoryOpen(false);
+        }), children: "新增" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setCategoryOpen(false), children: "关闭" })
+      ] }),
+      error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", children: error })
+    ] }) }),
+    deleteConfirm && selected && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "modal small", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "移入系统回收站" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: selected.fileName }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "文件移入回收站后仍保留资料信息，可通过“含已删除”查看。" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "danger", disabled: busy, onClick: () => void run(async () => {
+          await window.electronAPI.deleteAsset(selected.id);
+          await detail(selected.id);
+          setDeleteConfirm(false);
+        }), children: "确认移入回收站" }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy, onClick: () => setDeleteConfirm(false), children: "取消" })
+      ] }),
+      error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", children: error })
+    ] }) }),
+    showQueue && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "modal import-modal", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row between", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "导入队列" }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "每个文件或文件夹单独填写信息，确认后移动归档" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setShowQueue(false), children: "收起" })
+      ] }),
+      /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "import-split", children: [
+        /* @__PURE__ */ jsxRuntimeExports.jsxs("aside", { className: "queue-list", children: [
+          queue.map((q2) => /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { className: queueItem?.id === q2.id ? "selected" : "", disabled: busy && q2.id !== queueItem?.id, onClick: () => setQueueId(q2.id), children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("strong", { children: q2.fileName }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("small", { children: [
+              snapshot?.libraries.find((l2) => l2.id === q2.libraryId)?.name,
+              " · ",
+              q2.status === "done" ? "已归档" : q2.status === "working" ? "处理中" : q2.status === "error" ? "失败，可重试" : "待填写"
+            ] })
+          ] }, q2.id)),
+          !queue.length && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "拖拽或选择文件后显示在这里。" })
+        ] }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "queue-editor", children: queueItem && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+          /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: queueItem.fileName }),
+          /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: queueItem.source }),
+          /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { children: [
+            queueItem.kind === "directory" ? "文件夹整体归档；保留内部结构，索引各级内部文件名和路径 · " : "",
+            sizeText(queueItem.size)
+          ] }),
+          queueItem.status === "done" ? /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "success", children: "已归档" }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => {
+              if (queueItem.assetId) void detail(queueItem.assetId);
+              setShowQueue(false);
+              setPage("library");
+            }, children: "查看详情" })
+          ] }) : /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { children: [
+              "归档分类",
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "input-actions", children: [
+                /* @__PURE__ */ jsxRuntimeExports.jsx("select", { value: queueItem.categoryId, disabled: busy, onChange: (e) => updateQueue(queueItem.id, (q2) => ({
+                  ...q2,
+                  categoryId: Number(e.target.value),
+                  categoryEdited: true
+                })), children: categoriesFor(queueItem.libraryId).map((c) => /* @__PURE__ */ jsxRuntimeExports.jsx("option", { value: c.id, children: c.name }, c.id)) }),
+                /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy, onClick: () => {
+                  setNewCategoryLibrary(queueItem.libraryId);
+                  setCategoryName("");
+                  setCategoryOpen(true);
+                }, children: "新增分类" })
+              ] })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsx(MetadataEditor, { draft: queueItem.draft, onChange: (update) => updateQueue(queueItem.id, (q2) => ({
+              ...q2,
+              draft: update(q2.draft)
+            })), fileName: queueItem.fileName, categories: categoriesFor(queueItem.libraryId), disabled: busy, onCategory: (name) => suggestCategory(name, categoriesFor(queueItem.libraryId), (id2) => updateQueue(queueItem.id, (q2) => q2.categoryEdited ? q2 : {
+              ...q2,
+              categoryId: id2
+            }), queueItem.categoryEdited) }, queueItem.id),
+            queueItem.error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", children: queueItem.error }),
+            queueItem.status === "working" && queueItem.taskId && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("span", { children: [
+                activeTask ? stageNames[activeTask.stage] : "准备资料…",
+                activeTask?.progress && " · " + activeTask.progress.completed + "/" + activeTask.progress.total
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => window.electronAPI.cancelTask(queueItem.taskId), children: "取消操作" })
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { className: "primary", disabled: busy, onClick: () => void commitQueue(queueItem), children: "确认并归档" }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy, onClick: () => setQueue((q2) => q2.filter((item) => item.id !== queueItem.id)), children: "移出队列" })
+            ] })
+          ] })
+        ] }) })
+      ] }),
+      error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", children: error })
+    ] }) })
   ] });
 }
 client.createRoot(document.getElementById("root")).render(

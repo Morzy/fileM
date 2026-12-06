@@ -1,73 +1,55 @@
-import { useState, useEffect, useCallback } from 'react'
-import type { StorageInfo } from '../types/ipc'
-
-export default function SettingsPage() {
-  const [info, setInfo] = useState<StorageInfo | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const refresh = useCallback(async () => {
-    setLoading(true)
-    setError(null)
+import { useEffect, useState } from 'react';
+import type { AppSnapshot, LLMConfig } from '../types/ipc';
+interface Props {
+  snapshot: AppSnapshot;
+  refresh: () => Promise<void>;
+  onError: (error: string) => void;
+}
+export default function SettingsPage({
+  snapshot,
+  refresh,
+  onError
+}: Props) {
+  const [config, setConfig] = useState<LLMConfig | null>(null),
+    [baseUrl, setBaseUrl] = useState(''),
+    [model, setModel] = useState(''),
+    [apiKey, setApiKey] = useState(''),
+    [clearKey, setClearKey] = useState(false),
+    [message, setMessage] = useState(''),
+    [saving, setSaving] = useState(false);
+  useEffect(() => {
+    void window.electronAPI.getLLMConfig().then(c => {
+      setConfig(c);
+      setBaseUrl(c.baseUrl);
+      setModel(c.model);
+    }).catch(e => onError(e.message));
+  }, []);
+  async function save() {
+    setSaving(true);
+    setMessage('');
     try {
-      setInfo(await window.electronAPI.getStorageInfo())
-    } catch (error) {
-      setError((error as Error).message)
+      const c = await window.electronAPI.saveLLMConfig({
+        baseUrl,
+        model,
+        apiKey: apiKey || undefined,
+        clearKey
+      });
+      setConfig(c);
+      setApiKey('');
+      setClearKey(false);
+      setMessage('配置已保存');
+    } catch (e) {
+      onError((e as Error).message);
     } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => { void refresh() }, [refresh])
-
-  const openDirectory = async () => {
-    try {
-      await window.electronAPI.openDataDirectory()
-    } catch (error) {
-      setError((error as Error).message)
+      setSaving(false);
     }
   }
-
-  return (
-    <div className="h-full overflow-y-auto p-8">
-      <div className="max-w-2xl">
-        <h2 className="text-xl font-semibold text-gray-900 mb-1">本地数据</h2>
-        <p className="text-sm text-gray-500 mb-6">文件索引自动保存在本机，无需配置数据库连接。</p>
-        <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-5">
-          <div>
-            <p className="text-sm font-medium text-gray-700 mb-1">存储状态</p>
-            <p className={`text-sm ${info?.ready ? 'text-green-700' : 'text-red-600'}`}>
-              {loading ? '正在检查...' : info?.ready ? '本地存储已就绪' : '本地存储不可用'}
-            </p>
-          </div>
-          <div>
-            <p className="text-sm font-medium text-gray-700 mb-1">索引文件位置</p>
-            <p className="text-sm font-mono text-gray-600 break-all select-text">{info?.dbPath || '—'}</p>
-          </div>
-          <div>
-            <p className="text-sm font-medium text-gray-700 mb-1">已保存文件</p>
-            <p className="text-2xl font-semibold text-gray-900">{info?.ready ? info.totalRecords.toLocaleString() : '—'}</p>
-          </div>
-          {(error || info?.error) && (
-            <div role="alert" className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 break-all">
-              {error || info?.error}
-            </div>
-          )}
-          <div className="flex gap-3">
-            <button onClick={openDirectory} disabled={!info?.ready}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-50">
-              打开数据目录
-            </button>
-            <button onClick={refresh} disabled={loading}
-              className="px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-md hover:bg-gray-50 disabled:opacity-50">
-              刷新
-            </button>
-          </div>
-        </div>
-        <p className="text-xs text-gray-500 mt-4">
-          数据保存在应用目录的 data 文件夹内。若目录没有写入权限，请将应用安装到可写的目录后重新启动。
-        </p>
-      </div>
-    </div>
-  )
+  return <div className="settings-content">
+    <h2>设置</h2>
+    <section className="card"><h3>本地数据</h3><p>SQLite 保存所有资料库的记录，文件保存在各自的资料库目录中。</p><code>{snapshot.storage.dbPath}</code><p>{snapshot.storage.totalRecords.toLocaleString()} 个文件 · {snapshot.storage.legacyRecords.toLocaleString()} 条旧索引</p><button onClick={() => {
+        void window.electronAPI.openDataDirectory().catch(e => onError(e.message));
+      }}>打开数据目录</button></section>
+    <section className="card"><h3>资料库状态</h3>{snapshot.libraries.map(l => <div className="library-status" key={l.id}><strong>{l.name}</strong><code>{l.root}</code><span className={l.available ? 'success' : 'error'}>{l.available ? '可用' : '不可用：' + l.error}</span></div>)}<button onClick={() => void refresh()}>重新检查</button></section>
+    <section className="card"><h3>可选模型服务</h3><p>支持 OpenAI 兼容的云端或本机服务；所有文件管理功能均可手动使用。</p><label>Base URL<input value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="http://localhost:1234/v1" /></label><label>模型名<input value={model} onChange={e => setModel(e.target.value)} /></label><label>API Key<input type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} placeholder={config?.hasKey ? '已设置；留空保留现有密钥' : '本机服务可留空'} autoComplete="off" /></label><label className="checkbox"><input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} />清除已保存的密钥</label><p className="hint">{config?.keyStorage === 'encrypted' ? '密钥已由系统加密保存。' : config?.keyStorage === 'session' ? '系统加密不可用，密钥只保留在当前会话。' : '尚未设置密钥。'}</p><button className="primary" disabled={saving} onClick={() => void save()}>保存模型配置</button>{message && <span className="success"> {message}</span>}</section>
+  </div>;
 }

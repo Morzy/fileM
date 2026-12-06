@@ -1,139 +1,188 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
-import path from 'path'
-import * as db from './db'
-import { scanDirectory, type CancelToken } from './scanner'
-import { getDatabasePath } from './storage-path'
-
-let mainWindow: BrowserWindow | null = null
-let cancelToken: CancelToken = { cancelled: false }
-let activeScan: Promise<unknown> | null = null
-let quitting = false
-
-const isDev = process.env['NODE_ENV'] === 'development'
-
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } from 'electron';
+import path from 'node:path';
+import * as db from './db';
+import { getDatabasePath } from './storage-path';
+import { LibraryService } from './library-service';
+import { ConfigStore } from './config';
+import { LLMService } from './llm';
+import { object, positiveId } from './validation';
+import type { SearchQuery } from './storage-types';
+let mainWindow: BrowserWindow | null = null;
+let config: ConfigStore;
+let llm: LLMService;
+let initializationError = '';
+let quitting = false;
+const service = new LibraryService(p => shell.trashItem(p), task => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('task:progress', task);
+});
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    minWidth: 900,
-    minHeight: 600,
+    width: 1440,
+    height: 900,
+    minWidth: 1050,
+    minHeight: 650,
     webPreferences: {
       preload: path.join(__dirname, '../preload/preload.js'),
-      sandbox: false,
-      contextIsolation: true
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false
     }
-  })
-
-  if (isDev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
-    mainWindow.webContents.openDevTools()
-  } else {
-    mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
-  }
+  });
+  mainWindow.webContents.setWindowOpenHandler(() => ({
+    action: 'deny'
+  }));
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault());
+  if (process.env.NODE_ENV === 'development' && process.env.ELECTRON_RENDERER_URL) mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);else mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
 }
-
-app.whenReady().then(async () => {
-  try {
-    await db.initialize(getDatabasePath({
-      packaged: app.isPackaged,
-      executablePath: process.execPath,
-      appPath: app.getAppPath(),
-      portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR
-    }))
-  } catch {
-    // The storage page and search/scan handlers expose the initialization error.
-  }
-
-  createWindow()
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
-})
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
-})
-
-app.on('before-quit', event => {
-  if (quitting) return
-  event.preventDefault()
-  quitting = true
-  cancelToken.cancelled = true
-  void (async () => {
+const locked = app.requestSingleInstanceLock();
+if (!locked) app.quit();else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+  void app.whenReady().then(async () => {
     try {
-      await activeScan?.catch(() => {})
-      await db.close()
-    } finally {
-      app.quit()
+      const databasePath = getDatabasePath({
+        packaged: app.isPackaged,
+        executablePath: process.execPath,
+        appPath: app.getAppPath(),
+        portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR
+      });
+      await db.initialize(databasePath);
+      config = new ConfigStore(path.join(path.dirname(path.dirname(databasePath)), 'config.json'), {
+        isEncryptionAvailable: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+        encryptString: value => safeStorage.encryptString(value),
+        decryptString: value => safeStorage.decryptString(value)
+      });
+      await config.load();
+      service.currentLibraryId = config.currentLibraryId;
+      llm = new LLMService(config);
+      await service.recover();
+    } catch (e) {
+      initializationError = (e as Error).message;
     }
-  })().catch(error => console.error('关闭本地存储失败', error))
-})
-
-ipcMain.handle('storage:info', () => db.getStorageInfo())
-ipcMain.handle('storage:open-directory', async () => {
-  const info = await db.getStorageInfo()
-  const error = await shell.openPath(path.dirname(info.dbPath))
-  if (error) throw new Error(error)
-})
-
-// Scan handlers
-ipcMain.handle('scan:start', async (event, { root, type }: { root: string; type: string }) => {
-  if (quitting || activeScan) return { ok: false, error: '已有扫描正在进行，请等待扫描结束' }
-  const info = await db.getStorageInfo()
-  if (!info.ready) return { ok: false, error: info.error }
-  if (quitting || activeScan) return { ok: false, error: '已有扫描正在进行，请等待扫描结束' }
-  cancelToken = { cancelled: false }
-  try {
-    const scan = scanDirectory(
-      path.resolve(root),
-      (progress) => {
-        if (!event.sender.isDestroyed()) event.sender.send('scan:progress', progress)
-      },
-      cancelToken,
-      type
-    )
-    activeScan = scan
-    const result = await scan
-    return { ok: true, ...result }
-  } catch (err: unknown) {
-    return { ok: false, error: (err as Error).message }
-  } finally {
-    activeScan = null
-  }
-})
-
-ipcMain.on('scan:cancel', () => {
-  cancelToken.cancelled = true
-})
-
-ipcMain.handle('scan:delete-root', async (_, root: string) => {
-  if (activeScan) throw new Error('请等待扫描结束后再清除记录')
-  const count = await db.deleteByRoot(path.resolve(root))
-  return { deletedCount: count }
-})
-
-// Search handler
-ipcMain.handle(
-  'search:query',
-  async (_, { term, limit, offset, type }: { term: string; limit: number; offset: number; type?: string }) => {
-    if (!term.trim()) {
-      const rows = await db.getRecentFiles(20, type)
-      return { rows, total: rows.length }
-    }
-    return db.searchFiles(term, limit, offset, type)
-  }
-)
-
-// Dialog handlers
-ipcMain.handle('dialog:select-folder', async () => {
-  if (!mainWindow) return null
-  const result = await dialog.showOpenDialog(mainWindow, {
+    createWindow();
+    app.on('activate', () => {
+      if (!BrowserWindow.getAllWindows().length) createWindow();
+    });
+  });
+}
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
+app.on('before-quit', event => {
+  if (quitting) return;
+  event.preventDefault();
+  quitting = true;
+  llm?.cancelAll();
+  void service.waitForIdle().then(() => db.close()).finally(() => app.quit());
+});
+function trusted(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): void {
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('不可信的请求来源');
+}
+function handle(channel: string, callback: (...args: any[]) => unknown): void {
+  ipcMain.handle(channel, (event, ...args) => {
+    trusted(event);
+    if (quitting) throw new Error('应用正在退出');
+    if (initializationError && channel !== 'library:snapshot' && channel !== 'storage:open-directory') throw new Error(initializationError);
+    return callback(...args);
+  });
+}
+handle('library:snapshot', async () => ({
+  ...(await service.snapshot()),
+  error: initializationError || undefined
+}));
+handle('library:create', async (root, name) => {
+  const l = await service.createLibrary(root, name);
+  await config.setCurrentLibrary(l.id);
+  return l;
+});
+handle('library:switch', async id => {
+  await service.switchLibrary(id);
+  await config.setCurrentLibrary(id);
+});
+handle('category:add', (id, name) => service.addCategory(id, name));
+handle('dialog:folder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
     properties: ['openDirectory']
-  })
-  return result.canceled ? null : result.filePaths[0]
-})
-
-ipcMain.handle('shell:open-path', async (_, filePath: string) => {
-  await shell.showItemInFolder(filePath)
-})
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
+handle('dialog:files', async () => {
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    properties: ['openFile', 'multiSelections']
+  });
+  return result.canceled ? [] : result.filePaths;
+});
+handle('import:prepare', (id, paths) => service.prepare(id, paths));
+handle('import:commit', (taskId, id, source, categoryId, metadata) => service.importFile(id, source, categoryId, metadata, taskId));
+handle('task:retry', id => service.recover(id));
+handle('asset:search', (query: SearchQuery) => {
+  if (!object(query)) throw new Error('搜索参数无效');
+  for (const key of ['term', 'category', 'company']) if (query[key] !== undefined && typeof query[key] !== 'string') throw new Error('搜索字段必须是文本');
+  if (query.libraryId !== undefined) positiveId(query.libraryId);
+  for (const key of ['limit', 'offset']) if (query[key] !== undefined && (!Number.isSafeInteger(query[key]) || Number(query[key]) < 0)) throw new Error('分页参数无效');
+  return db.request({
+    operation: 'search',
+    query
+  });
+});
+handle('asset:companies', () => db.request({
+  operation: 'companies'
+}));
+handle('asset:detail', id => service.asset(id));
+handle('asset:edit', (id, value) => service.edit(id, value));
+handle('asset:relocate', (taskId, id, categoryId, name) => service.relocate(id, categoryId, name, taskId));
+handle('asset:delete', id => service.delete(id));
+handle('asset:open', async id => {
+  const error = await shell.openPath(await service.pathForAsset(id));
+  if (error) throw new Error('打开文件失败：' + error);
+});
+handle('asset:locate', async id => {
+  shell.showItemInFolder(await service.pathForAsset(id));
+});
+handle('asset:file-open', async id => {
+  const error = await shell.openPath(await service.pathForIndexedFile(id));
+  if (error) throw new Error('打开内部文件失败：' + error);
+});
+handle('asset:file-locate', async id => shell.showItemInFolder(await service.pathForIndexedFile(id)));
+handle('asset:files', async (assetId, term, limit, offset) => {
+  const a = await service.asset(assetId);
+  if (a.kind !== 'directory') throw new Error('只能查询文件夹内部文件');
+  if (typeof term !== 'string' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('文件索引查询参数无效');
+  return db.request({
+    operation: 'indexedFiles',
+    assetId: positiveId(assetId),
+    term,
+    limit,
+    offset
+  });
+});
+handle('asset:reindex', id => service.refreshFolderIndex(id));
+handle('legacy:search', (term, limit, offset) => {
+  if (typeof term !== 'string' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('旧索引查询参数无效');
+  return db.request({
+    operation: 'legacy',
+    term,
+    limit,
+    offset
+  });
+});
+handle('llm:config', () => config.info());
+handle('llm:save', settings => config.update(settings));
+handle('llm:analyze', (id, rawText, fileName, categories) => llm.analyze(id, rawText, fileName, categories));
+handle('storage:open-directory', async () => {
+  const info = await db.getStorageInfo();
+  const error = await shell.openPath(path.dirname(info.dbPath));
+  if (error) throw new Error(error);
+});
+ipcMain.on('task:cancel', (event, id) => {
+  trusted(event);
+  service.cancel(id);
+});
+ipcMain.on('llm:cancel', (event, id) => {
+  trusted(event);
+  llm?.cancel(id);
+});

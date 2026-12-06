@@ -1,0 +1,94 @@
+const path = require('node:path')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const assert = require('node:assert/strict')
+if (!process.env.FILEM_UI_SMOKE_CHILD) {
+  const { spawnSync } = require('node:child_process')
+  const env={ ...process.env,FILEM_UI_SMOKE_CHILD:'1' }; delete env.ELECTRON_RUN_AS_NODE
+  const result=spawnSync(require('electron'),[__filename],{ stdio:'inherit',env })
+  if (result.error) throw result.error
+  process.exit(result.status ?? 1)
+}
+const { app,BrowserWindow,dialog,shell } = require('electron')
+let directory,exitCode=1
+async function main() {
+  directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'filem-ui-')))
+  app.setPath('userData',path.join(directory,'profile'))
+  app.getAppPath=() => directory
+  const errors=[], opened=[],located=[]
+  shell.openPath=async p => { opened.push(p); return '' }
+  shell.showItemInFolder=p => located.push(p)
+  shell.trashItem=p => fs.rename(p,path.join(directory,'recycled-'+path.basename(p)))
+  let fileSelection=[]
+  dialog.showOpenDialog=async () => ({ canceled:false,filePaths:fileSelection })
+  let window
+  const loaded=new Promise(resolve => app.once('browser-window-created',(_,w) => {
+    window=w; w.hide()
+    w.webContents.on('console-message',(_,level,message) => { if (level>=3) errors.push(message) })
+    w.webContents.once('did-finish-load',resolve)
+  }))
+  require(path.join(__dirname,'../out/main/main.js'))
+  const timeout=setTimeout(() => { process.stderr.write('UI smoke timed out\n'); app.exit(1) },25000)
+  try {
+    await loaded
+    const execute=async code => { try { return await window.webContents.executeJavaScript(code,true) } catch (e) { throw new Error(e.message+'; expression: '+code+'; console: '+errors.join('; ')) } }
+    async function waitFor(code) {
+      const start=Date.now()
+      while (!await execute(code)) { if (Date.now()-start>7000) throw new Error('Timed out: '+code); await new Promise(resolve => setTimeout(resolve,30)) }
+    }
+    const click=text => execute('Array.from(document.querySelectorAll("button")).find(b => b.textContent.trim()==='+JSON.stringify(text)+')?.click()')
+    const input=(selector,value) => execute('(()=>{const e=document.querySelector('+JSON.stringify(selector)+');if(!e)throw new Error("Missing input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,'+JSON.stringify(value)+');e.dispatchEvent(new Event("input",{bubbles:true}));})()')
+    await waitFor('document.body.textContent.includes("建立你的第一个资料库")')
+    const root1=path.join(directory,'资料库一'),root2=path.join(directory,'资料库二'); await fs.mkdir(root1);await fs.mkdir(root2)
+    await click('设置资料库根目录'); await input('.modal input',root1); await input('.modal label:nth-of-type(2) input','资料库一'); await click('登记并使用')
+    await waitFor('document.querySelector(".library-selector select")?.value === "1" && !document.querySelector(".modal")')
+    const src=path.join(directory,'样例.mp4');await fs.writeFile(src,'模拟视频');fileSelection=[src]
+    await click('＋ 导入文件');await waitFor('document.querySelector(".queue-editor h3")?.textContent === "样例.mp4"')
+    await input('.queue-editor .metadata-form label:nth-of-type(1) input','界面导入标题'); await input('.queue-editor .metadata-form label:nth-of-type(2) input','A')
+    await click('确认并归档');await waitFor('document.querySelector(".queue-editor")?.textContent.includes("已归档")');await click('收起')
+    await waitFor('document.querySelector("tbody tr")?.textContent.includes("界面导入标题")')
+    await execute('document.querySelector("tbody tr").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}))')
+    await new Promise(resolve => setTimeout(resolve,60)); assert.equal(opened.at(-1),path.join(root1,'视频','样例.mp4'))
+    await execute('document.querySelector("tbody tr").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:300,clientY:250}))')
+    assert.equal(await execute('document.querySelectorAll("[role=menuitem]").length'),6)
+    await click('在资源管理器 / Finder 中定位');await new Promise(resolve => setTimeout(resolve,60));assert.equal(located.at(-1),path.join(root1,'视频','样例.mp4'))
+    const l2=await execute('window.electronAPI.createLibrary('+JSON.stringify(root2)+',"资料库二")')
+    const snapshot=await execute('window.electronAPI.snapshot()'), category=snapshot.categories.find(c => c.libraryId===l2.id && c.name==='视频')
+    const src2=path.join(directory,'第二库.mp4');await fs.writeFile(src2,'第二个模拟视频')
+    await execute('window.electronAPI.importFile(crypto.randomUUID(),'+l2.id+','+JSON.stringify(src2)+','+category.id+','+JSON.stringify({ title:'第二库标题',company:'A',password:'',tags:[],description:'',rawText:'',extra:{} })+')')
+    await click('刷新');await waitFor('document.querySelectorAll("tbody tr").length === 2')
+    assert.equal(await execute('document.querySelector("select[aria-label=搜索资料库范围]").value'),'all')
+    await execute('(()=>{const e=document.querySelector("select[aria-label=公司筛选]");e.value="A";e.dispatchEvent(new Event("change",{bubbles:true}));})()')
+    await waitFor('document.querySelectorAll("tbody tr").length === 2 && document.querySelector("select[aria-label=公司筛选]").value === "A"')
+    await input('.search-input','第二库标题');await waitFor('document.querySelectorAll("tbody tr").length === 1 && document.querySelector("tbody tr").textContent.includes("第二库标题")')
+    await execute('document.querySelector("tbody tr").click()');await waitFor('document.querySelector(".detail-heading h2").textContent === "第二库标题"')
+    await input('.detail-pane .metadata-form label:nth-of-type(2) input','B');await click('保存信息');await waitFor('document.querySelectorAll("tbody tr").length === 0')
+    const invalid=await execute('(()=>{const e=document.querySelector(".detail-pane .metadata-form textarea.code");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,"invalid JSON");e.dispatchEvent(new Event("input",{bubbles:true}));return true;})()')
+    assert.ok(invalid);await click('保存信息');await waitFor('document.querySelector(".global-error")?.textContent.includes("JSON")')
+    const asset=await execute('window.electronAPI.search({term:"第二库标题"})');assert.equal(asset.rows[0].company,'B');assert.deepEqual(asset.rows[0].extra,{})
+    const folder=path.join(directory,'A公司文档');await fs.mkdir(path.join(folder,'附件'),{ recursive:true });await fs.writeFile(path.join(folder,'附件','内部唯一文件.txt'),'文件夹内内容');fileSelection=[folder];
+    await click('导入文件夹');await waitFor('document.querySelector(".queue-editor h3")?.textContent === "A公司文档"');
+    const documentCategory=snapshot.categories.find(c => c.libraryId===l2.id && c.name==='文档');
+    await execute('(()=>{const e=document.querySelector(".queue-editor select");e.value="'+documentCategory.id+'";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await input('.queue-editor .metadata-form label:nth-of-type(1) input','A公司文档文件夹');await input('.queue-editor .metadata-form label:nth-of-type(2) input','目录公司A');await click('确认并归档');await waitFor('document.querySelector(".queue-editor")?.textContent.includes("已归档")');await click('收起');
+    await input('.search-input','');await execute('(()=>{const e=document.querySelector("select[aria-label=公司筛选]");e.value="目录公司A";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await waitFor('document.querySelectorAll("tbody tr").length === 1 && document.querySelector("tbody tr").textContent.includes("文件夹")');
+    await execute('document.querySelector("tbody tr").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:350,clientY:250}))');await execute('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent === "打开文件夹").click()');await waitFor('!document.querySelector(".context-menu")');await new Promise(resolve => setTimeout(resolve,60));
+    const folderTarget=path.join(root2,'文档','A公司文档');assert.equal(opened.at(-1),folderTarget);assert.ok((await fs.stat(folderTarget)).isDirectory());assert.equal(await fs.readFile(path.join(folderTarget,'附件','内部唯一文件.txt'),'utf8'),'文件夹内内容');
+    const folderResults=await execute('window.electronAPI.search({company:"目录公司A"})');assert.equal(folderResults.total,1);assert.equal(folderResults.rows[0].kind,'directory');const nestedHits=await execute('window.electronAPI.search({term:"内部唯一文件"})');assert.equal(nestedHits.total,1);assert.equal(nestedHits.rows[0].matchedFiles[0].relativePath,'附件/内部唯一文件.txt');
+    await input('.search-input','内部唯一文件');await waitFor('document.querySelector(".file-match-preview")?.textContent.includes("附件/内部唯一文件.txt")');
+    await click('查看命中文件');await waitFor('document.querySelector(".indexed-file-row code")?.textContent === "附件/内部唯一文件.txt"');await click('打开文件');await new Promise(resolve => setTimeout(resolve,60));assert.equal(opened.at(-1),path.join(folderTarget,'附件','内部唯一文件.txt'));
+    await click('定位文件');await new Promise(resolve => setTimeout(resolve,60));assert.equal(located.at(-1),path.join(folderTarget,'附件','内部唯一文件.txt'));await click('关闭');
+    await execute('document.querySelector("tbody tr").click()');await waitFor('document.querySelector(".detail-file-match code")?.textContent === "附件/内部唯一文件.txt"');
+    await fs.rename(path.join(folderTarget,'附件','内部唯一文件.txt'),path.join(folderTarget,'附件','改名后的文件.txt'));await fs.writeFile(path.join(folderTarget,'附件','新来的文件.txt'),'新增文件内容');
+    await click('更新内部文件索引');await waitFor('document.querySelectorAll("tbody tr").length === 0');await input('.search-input','新来的文件');await waitFor('document.querySelector(".file-match-preview")?.textContent.includes("附件/新来的文件.txt")');
+    await execute('document.querySelector("tbody tr").click()');await waitFor('document.querySelector(".detail-file-match code")?.textContent === "附件/新来的文件.txt"');
+    const refreshed=await execute('window.electronAPI.search({term:"改名后的文件"})');assert.equal(refreshed.total,1);assert.equal((await execute('window.electronAPI.search({term:"内部唯一文件"})')).total,0);
+    const image=await window.webContents.capturePage();const screenshot=path.join(os.tmpdir(),'filem-ui-smoke.png');await fs.writeFile(screenshot,image.toPNG());process.stdout.write('UI screenshot: '+screenshot+'\n')
+    assert.deepEqual(errors,[])
+    process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, whole-folder import, nested-file search/open/locate and explicit index refresh\n')
+    exitCode=0
+  } finally { clearTimeout(timeout); if (window && !window.isDestroyed()) window.destroy(); app.quit() }
+}
+main().catch(error => { process.stderr.write(error.stack+'\n'); app.quit() })
+app.on('will-quit',() => { if (directory) require('node:fs').rmSync(directory,{ recursive:true,force:true }); app.exit(exitCode) })

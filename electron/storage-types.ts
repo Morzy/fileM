@@ -1,38 +1,264 @@
-export interface FileRow {
-  filePath: string
-  parentDir: string
-  fileName: string
-  scanRoot: string
-  type: string
+export interface Metadata {
+  title: string;
+  company: string;
+  password: string;
+  tags: string[];
+  description: string;
+  rawText: string;
+  extra: Record<string, unknown>;
 }
-
-export interface SearchResult {
-  id: number
-  filePath: string
-  parentDir: string
-  fileName: string
-  scannedAt: string
-  type: string
+export const emptyMetadata = (): Metadata => ({
+  title: '',
+  company: '',
+  password: '',
+  tags: [],
+  description: '',
+  rawText: '',
+  extra: {}
+});
+export interface Library {
+  id: number;
+  name: string;
+  root: string;
+  createdAt: string;
+  available?: boolean;
+  error?: string;
 }
-
+export interface Category {
+  id: number;
+  libraryId: number;
+  name: string;
+}
+export type AssetState = 'active' | 'pending-cleanup' | 'missing' | 'deleted';
+export type AssetKind = 'file' | 'directory';
+export interface Asset extends Metadata {
+  kind: AssetKind;
+  id: number;
+  libraryId: number;
+  categoryId: number;
+  libraryName: string;
+  root: string;
+  categoryName: string;
+  relativePath: string;
+  fileName: string;
+  originalName: string;
+  sourcePath: string;
+  size: number;
+  importedAt: string;
+  modifiedAt: string;
+  state: AssetState;
+}
+export interface AssetInput extends Metadata {
+  kind: AssetKind;
+  libraryId: number;
+  categoryId: number;
+  relativePath: string;
+  fileName: string;
+  originalName: string;
+  sourcePath: string;
+  size: number;
+  importedAt: string;
+  modifiedAt: string;
+  state: AssetState;
+}
+export interface SearchQuery {
+  term?: string;
+  libraryId?: number;
+  category?: string;
+  company?: string;
+  limit?: number;
+  offset?: number;
+  includeDeleted?: boolean;
+}
+export interface SearchPage {
+  rows: SearchHit[];
+  total: number;
+}
+export interface IndexedFile {
+  id: number;
+  assetId: number;
+  relativePath: string;
+  fileName: string;
+  size: number;
+  modifiedAt: string;
+}
+export interface IndexedFilePage {
+  rows: IndexedFile[];
+  total: number;
+}
+export interface SearchHit extends Asset {
+  matchedFiles?: IndexedFile[];
+  matchedFileCount?: number;
+}
+export interface LegacyRecord {
+  id: number;
+  filePath: string;
+  fileName: string;
+  type: string;
+  scannedAt: string;
+}
+export interface Identity {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+}
+export type TaskStage = 'planned' | 'target-created' | 'ready' | 'committed' | 'pending-cleanup' | 'done' | 'failed' | 'cancelled' | 'needs-review';
+export interface FileTask {
+  entries?: DirectoryEntry[];
+  progress?: {
+    completed: number;
+    total: number;
+  };
+  id: string;
+  kind: 'import' | 'rename' | 'move' | 'delete';
+  libraryId: number;
+  assetId?: number;
+  source: string;
+  target: string;
+  sourceIdentity: Identity;
+  targetIdentity?: Identity;
+  digest?: string;
+  stage: TaskStage;
+  error?: string;
+  asset: AssetInput;
+  createdAt: string;
+}
+export interface DirectoryEntry {
+  relativePath: string;
+  kind: AssetKind;
+  sourceIdentity: Identity;
+  targetIdentity?: Identity;
+  digest?: string;
+}
 export interface StorageInfo {
-  ready: boolean
-  dbPath: string
-  totalRecords: number
-  error?: string
+  ready: boolean;
+  dbPath: string;
+  totalRecords: number;
+  legacyRecords: number;
+  error?: string;
 }
-
-export type StorageCommand =
-  | { operation: 'upsert'; rows: FileRow[] }
-  | { operation: 'search'; term: string; limit: number; offset: number; type?: string }
-  | { operation: 'recent'; limit: number; type?: string }
-  | { operation: 'deleteRoot'; root: string }
-  | { operation: 'info' }
-  | { operation: 'close' }
-
-export type StorageRequest = StorageCommand & { id: number }
+export type StorageCommand = {
+  operation: 'libraries';
+} | {
+  operation: 'createLibrary';
+  root: string;
+  name: string;
+} | {
+  operation: 'categories';
+  libraryId?: number;
+} | {
+  operation: 'addCategory';
+  libraryId: number;
+  name: string;
+} | {
+  operation: 'asset';
+  id: number;
+} | {
+  operation: 'assetByPath';
+  libraryId: number;
+  relativePath: string;
+} | {
+  operation: 'search';
+  query: SearchQuery;
+} | {
+  operation: 'assetContainingPath';
+  libraryId: number;
+  relativePath: string;
+} | {
+  operation: 'assetsUnderPath';
+  libraryId: number;
+  relativePath: string;
+} | {
+  operation: 'companies';
+} | {
+  operation: 'indexedFile';
+  id: number;
+} | {
+  operation: 'indexedFiles';
+  assetId: number;
+  term: string;
+  limit: number;
+  offset: number;
+} | {
+  operation: 'indexDirectory';
+  assetId: number;
+  entries: DirectoryEntry[];
+  modifiedAt: string;
+} | {
+  operation: 'edit';
+  id: number;
+  metadata: Metadata;
+} | {
+  operation: 'state';
+  id: number;
+  state: AssetState;
+} | {
+  operation: 'taskSave';
+  task: FileTask;
+} | {
+  operation: 'taskBegin';
+  task: FileTask;
+} | {
+  operation: 'taskEntrySave';
+  taskId: string;
+  entry: DirectoryEntry;
+} | {
+  operation: 'taskDetail';
+  id: string;
+} | {
+  operation: 'tasks';
+} | {
+  operation: 'commit';
+  task: FileTask;
+} | {
+  operation: 'legacy';
+  term: string;
+  limit: number;
+  offset: number;
+} | {
+  operation: 'info';
+} | {
+  operation: 'close';
+};
+export type StorageRequest = StorageCommand & {
+  requestId: number;
+};
 export interface StorageResponse {
-  id: number
-  result?: unknown
-  error?: string
+  id: number;
+  result?: unknown;
+  error?: string;
+}
+export interface PreparedImport {
+  kind: AssetKind;
+  source: string;
+  fileName: string;
+  size: number;
+  categoryId: number;
+  existing?: Asset;
+}
+export interface LLMConfig {
+  baseUrl: string;
+  model: string;
+  hasKey: boolean;
+  keyStorage: 'encrypted' | 'session' | 'none';
+}
+export interface LLMSettings {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  clearKey?: boolean;
+}
+export interface LLMCandidate {
+  metadata: Partial<Metadata>;
+  category?: string;
+}
+export interface AppSnapshot {
+  libraries: Library[];
+  categories: Category[];
+  currentLibraryId: number | null;
+  storage: StorageInfo;
+  tasks: FileTask[];
+  busy: boolean;
+  error?: string;
 }

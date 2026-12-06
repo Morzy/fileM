@@ -1,7 +1,7 @@
 {
   "name": "file-m",
   "version": "1.0.0",
-  "description": "Windows file manager with local SQLite storage",
+  "description": "Local library manager with cross-library search and SQLite storage",
   "main": "out/main/main.js",
   "scripts": {
     "dev": "ELECTRON_RUN_AS_NODE= ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ electron-vite dev",
@@ -11,7 +11,8 @@
     "package:win": "electron-vite build && electron-builder --win",
     "postinstall": "electron-builder install-app-deps",
     "test": "npm run build && node scripts/test.cjs",
-    "typecheck": "tsc -p tsconfig.node.json --noEmit --incremental false --composite false && tsc -p tsconfig.web.json --noEmit --incremental false --composite false"
+    "typecheck": "tsc -p tsconfig.node.json --noEmit --incremental false --composite false && tsc -p tsconfig.web.json --noEmit --incremental false --composite false",
+    "test:ui": "npm run build && node scripts/ui-smoke.cjs"
   },
   "dependencies": {
     "better-sqlite3": "^12.11.1",

@@ -1,19 +1,437 @@
-import { useState } from 'react'
-import Layout from './components/Layout'
-import SearchPage from './pages/SearchPage'
-import ScanPage from './pages/ScanPage'
-import SettingsPage from './pages/SettingsPage'
-
-export type Page = 'search' | 'scan' | 'settings'
-
+import { useCallback, useEffect, useRef, useState } from 'react';
+import MetadataEditor, { makeDraft, readDraft, type Draft } from './components/MetadataEditor';
+import IndexedFilesPanel from './components/IndexedFilesPanel';
+import SettingsPage from './pages/SettingsPage';
+import type { AppSnapshot, Asset, Category, FileTask, LegacyRecord, PreparedImport, SearchPage, SearchHit, IndexedFile } from './types/ipc';
+type Page = 'library' | 'legacy' | 'settings';
+interface QueueItem extends PreparedImport {
+  taskId?: string;
+  id: string;
+  libraryId: number;
+  draft: Draft;
+  categoryEdited: boolean;
+  status: 'ready' | 'working' | 'done' | 'error';
+  error?: string;
+  assetId?: number;
+}
+const stageNames: Record<FileTask['stage'], string> = {
+  planned: '准备目标',
+  'target-created': '复制与校验',
+  ready: '等待提交',
+  committed: '已归档',
+  'pending-cleanup': '源文件待清理',
+  done: '完成',
+  failed: '失败',
+  cancelled: '已取消',
+  'needs-review': '需要检查'
+};
+const stateNames = {
+  active: '可用',
+  missing: '文件缺失',
+  'pending-cleanup': '源文件待清理',
+  deleted: '已删除'
+};
+const sizeText = (n: number) => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
 export default function App() {
-  const [page, setPage] = useState<Page>('search')
-
-  return (
-    <Layout currentPage={page} onNavigate={setPage}>
-      {page === 'search' && <SearchPage />}
-      {page === 'scan' && <ScanPage />}
-      {page === 'settings' && <SettingsPage />}
-    </Layout>
-  )
+  const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null),
+    [page, setPage] = useState<Page>('library'),
+    [error, setError] = useState(''),
+    [working, setWorking] = useState(false);
+  const [term, setTerm] = useState(''),
+    [scope, setScope] = useState('all'),
+    [category, setCategory] = useState(''),
+    [company, setCompany] = useState(''),
+    [companies, setCompanies] = useState<string[]>([]),
+    [offset, setOffset] = useState(0),
+    [includeDeleted, setIncludeDeleted] = useState(false);
+  const [results, setResults] = useState<SearchPage>({
+      rows: [],
+      total: 0
+    }),
+    [legacy, setLegacy] = useState<{
+      rows: LegacyRecord[];
+      total: number;
+    }>({
+      rows: [],
+      total: 0
+    }),
+    [loading, setLoading] = useState(false),
+    [revision, setRevision] = useState(0);
+  const [selected, setSelected] = useState<SearchHit | null>(null),
+    [draft, setDraft] = useState<Draft>(makeDraft()),
+    [fileName, setFileName] = useState(''),
+    [detailCategory, setDetailCategory] = useState(0),
+    [deleteConfirm, setDeleteConfirm] = useState(false);
+  const [queue, setQueue] = useState<QueueItem[]>([]),
+    [queueId, setQueueId] = useState(''),
+    [showQueue, setShowQueue] = useState(false),
+    [activeTask, setActiveTask] = useState<FileTask | null>(null);
+  const [createOpen, setCreateOpen] = useState(false),
+    [root, setRoot] = useState(''),
+    [libraryName, setLibraryName] = useState(''),
+    [categoryOpen, setCategoryOpen] = useState(false),
+    [categoryName, setCategoryName] = useState(''),
+    [newCategoryLibrary, setNewCategoryLibrary] = useState(0);
+  const [context, setContext] = useState<{
+      x: number;
+      y: number;
+      asset: SearchHit;
+    } | null>(null),
+    [dragging, setDragging] = useState(false);
+  const [filesPanel, setFilesPanel] = useState<{
+    asset: Asset;
+    term: string;
+  } | null>(null);
+  const searchVersion = useRef(0),
+    selectionVersion = useRef(0);
+  const busy = working || !!snapshot?.busy;
+  const refresh = useCallback(async () => {
+    try {
+      const s = await window.electronAPI.snapshot();
+      setSnapshot(s);
+      if (s.error) setError(s.error);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 5000);
+    const unsubscribe = window.electronAPI.onTask(t => {
+      setActiveTask(t);
+      void refresh();
+    });
+    return () => {
+      clearInterval(timer);
+      unsubscribe();
+    };
+  }, [refresh]);
+  useEffect(() => {
+    void window.electronAPI.companies().then(setCompanies).catch(() => {});
+  }, [snapshot?.storage.totalRecords, revision]);
+  useEffect(() => {
+    const version = ++searchVersion.current;
+    if (!snapshot?.storage.ready || snapshot.error || page === 'settings') return;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      const request = page === 'legacy' ? window.electronAPI.legacy(term, 50, offset).then(r => {
+        if (version === searchVersion.current) setLegacy(r);
+      }) : window.electronAPI.search({
+        term,
+        libraryId: scope === 'all' ? undefined : Number(scope),
+        category,
+        company,
+        limit: 50,
+        offset,
+        includeDeleted
+      }).then(r => {
+        if (version === searchVersion.current) setResults(r);
+      });
+      void request.catch(e => {
+        if (version === searchVersion.current) setError(e.message);
+      }).finally(() => {
+        if (version === searchVersion.current) setLoading(false);
+      });
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      searchVersion.current++;
+    };
+  }, [term, scope, category, company, offset, includeDeleted, page, revision, snapshot?.storage.ready]);
+  async function run(work: () => Promise<void>) {
+    setWorking(true);
+    setError('');
+    try {
+      await work();
+      setRevision(r => r + 1);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+      await refresh();
+    } finally {
+      setWorking(false);
+    }
+  }
+  function select(a: SearchHit) {
+    selectionVersion.current++;
+    setSelected(a);
+    setDraft(makeDraft(a));
+    setFileName(a.fileName);
+    setDetailCategory(a.categoryId);
+    setDeleteConfirm(false);
+  }
+  async function detail(id: number) {
+    const version = ++selectionVersion.current;
+    try {
+      const a = await window.electronAPI.asset(id);
+      if (version === selectionVersion.current) select(a);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  const currentLibrary = snapshot?.libraries.find(l => l.id === snapshot.currentLibraryId);
+  const queueItem = queue.find(q => q.id === queueId) || queue.find(q => q.status !== 'done');
+  async function enqueue(paths: string[]) {
+    if (!paths.length) return;
+    if (!currentLibrary) {
+      setError('请先设置当前资料库再导入文件');
+      setCreateOpen(true);
+      return;
+    }
+    if (!currentLibrary.available) {
+      setError('当前资料库不可用，请检查目录或切换资料库');
+      return;
+    }
+    await run(async () => {
+      const prepared = await window.electronAPI.prepareImport(currentLibrary.id, paths);
+      const additions: QueueItem[] = [];
+      for (const p of prepared) {
+        if (p.existing) {
+          select(p.existing);
+          continue;
+        }
+        additions.push({
+          ...p,
+          id: crypto.randomUUID(),
+          libraryId: currentLibrary.id,
+          draft: makeDraft(),
+          categoryEdited: false,
+          status: 'ready'
+        });
+      }
+      setQueue(current => [...current, ...additions.filter(a => !current.some(q => q.source === a.source && q.status !== 'done'))]);
+      if (additions.length) {
+        setQueueId(additions[0].id);
+        setShowQueue(true);
+      }
+    });
+  }
+  function updateQueue(id: string, update: (q: QueueItem) => QueueItem) {
+    setQueue(current => current.map(q => q.id === id ? update(q) : q));
+  }
+  async function commitQueue(q: QueueItem) {
+    let value;
+    try {
+      value = readDraft(q.draft);
+    } catch (e) {
+      setError((e as Error).message);
+      return;
+    }
+    const taskId = crypto.randomUUID();
+    setActiveTask(null);
+    updateQueue(q.id, current => ({
+      ...current,
+      status: 'working',
+      taskId,
+      error: undefined
+    }));
+    await run(async () => {
+      try {
+        const a = await window.electronAPI.importFile(taskId, q.libraryId, q.source, q.categoryId, value);
+        updateQueue(q.id, current => ({
+          ...current,
+          status: 'done',
+          assetId: a.id
+        }));
+        select(a);
+        const next = queue.find(item => item.id !== q.id && item.status !== 'done');
+        if (next) setQueueId(next.id);
+      } catch (e) {
+        updateQueue(q.id, current => ({
+          ...current,
+          status: 'error',
+          error: (e as Error).message
+        }));
+        throw e;
+      }
+    });
+  }
+  function suggestCategory(name: string, categories: Category[], set: (id: number) => void, edited: boolean) {
+    const c = categories.find(c => c.name === name);
+    if (!c) {
+      setError('模型建议了未知分类“' + name + '”，请选择已有分类或使用“新增分类”显式创建');
+      return;
+    }
+    if (!edited) set(c.id);
+  }
+  const categoriesFor = (id: number): Category[] => snapshot?.categories.filter(c => c.libraryId === id) || [];
+  async function open(a: Asset, locate = false) {
+    try {
+      await (locate ? window.electronAPI.locateAsset(a.id) : window.electronAPI.openAsset(a.id));
+    } catch (e) {
+      setError((e as Error).message);
+      setRevision(r => r + 1);
+      await detail(a.id);
+      await refresh();
+    }
+  }
+  async function openIndexed(file: IndexedFile, locate = false) {
+    try {
+      await (locate ? window.electronAPI.locateIndexedFile(file.id) : window.electronAPI.openIndexedFile(file.id));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  const total = page === 'legacy' ? legacy.total : results.total;
+  return <div className="app" onDragOver={e => {
+    if (e.dataTransfer.types.includes('Files')) {
+      e.preventDefault();
+      setDragging(true);
+    }
+  }} onDragLeave={e => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+  }} onDrop={e => {
+    e.preventDefault();
+    setDragging(false);
+    const paths = Array.from(e.dataTransfer.files).map(f => window.electronAPI.pathForFile(f)).filter(Boolean);
+    if (!busy) void enqueue(paths);
+  }}>
+    <aside className="sidebar">
+      <div className="brand"><span className="brand-symbol">F</span><div><strong>FileM</strong><small>本地资料库</small></div></div>
+      <label className="library-selector">当前资料库<select aria-label="当前资料库" disabled={busy} value={snapshot?.currentLibraryId || ''} onChange={e => void run(async () => {
+          await window.electronAPI.switchLibrary(Number(e.target.value));
+        })}><option value="" disabled>选择资料库</option>{snapshot?.libraries.map(l => <option key={l.id} value={l.id}>{l.name}{l.available ? '' : '（不可用）'}</option>)}</select></label>
+      <button className="sidebar-button" disabled={busy} onClick={() => {
+        setCreateOpen(true);
+        setRoot('');
+        setLibraryName('');
+      }}>＋ 登记资料库</button>
+      <nav><button className={page === 'library' ? 'active' : ''} onClick={() => {
+          setPage('library');
+          setOffset(0);
+        }}>资料搜索<span>{snapshot?.storage.totalRecords.toLocaleString()}</span></button><button className={page === 'legacy' ? 'active' : ''} onClick={() => {
+          setPage('legacy');
+          setOffset(0);
+        }}>旧索引<span>{snapshot?.storage.legacyRecords.toLocaleString()}</span></button><button className={page === 'settings' ? 'active' : ''} onClick={() => setPage('settings')}>设置</button></nav>
+      <div className="sidebar-section"><div className="row between"><small>分类</small><button title="新增分类" disabled={busy || !currentLibrary?.available} onClick={() => {
+            setNewCategoryLibrary(currentLibrary!.id);
+            setCategoryOpen(true);
+            setCategoryName('');
+          }}>＋</button></div><button className={'category-button ' + (!category ? 'selected' : '')} onClick={() => {
+          setCategory('');
+          setOffset(0);
+          setPage('library');
+        }}>全部分类</button>{[...new Set((scope === 'all' ? snapshot?.categories : snapshot?.categories.filter(c => c.libraryId === Number(scope)))?.map(c => c.name))].map(n => <button key={n} className={'category-button ' + (category === n ? 'selected' : '')} onClick={() => {
+          setCategory(n);
+          setOffset(0);
+          setPage('library');
+        }}>{n}</button>)}</div>
+      <div className="sidebar-bottom"><button onClick={() => setShowQueue(true)}>导入队列 <span>{queue.filter(q => q.status !== 'done').length}</span></button><small className={snapshot?.storage.ready ? 'success' : 'error'}>{snapshot?.storage.ready ? '● 本地存储已就绪' : '● 本地存储不可用'}</small></div>
+    </aside>
+    <div className="workspace">
+      <header className="topbar"><div><h1>{page === 'library' ? '资料搜索' : page === 'legacy' ? '旧索引' : '资料库设置'}</h1><p>{page === 'library' ? '跨资料库查找资料，双击打开文件或文件夹' : page === 'legacy' ? '原扫描记录只读保留，选择文件后可进入新导入流程' : '管理本地存储与可选模型服务'}</p></div><div className="row"><button className="primary" disabled={busy || !currentLibrary?.available} onClick={() => {
+            void window.electronAPI.selectFiles().then(enqueue).catch(e => setError(e.message));
+          }}>＋ 导入文件</button><button disabled={busy || !currentLibrary?.available} onClick={() => {
+            void window.electronAPI.selectFolder().then(p => p ? enqueue([p]) : undefined).catch(e => setError(e.message));
+          }}>导入文件夹</button></div></header>
+      {error && <div className="global-error" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}>×</button></div>}
+      {!snapshot ? <div className="empty">正在读取本地资料库…</div> : !snapshot.storage.ready || snapshot.error ? <div className="empty"><h2>本地数据不可用</h2><p>{snapshot.error || snapshot.storage.error}</p><code>{snapshot.storage.dbPath}</code><button onClick={() => void refresh()}>重新检查</button></div> : !snapshot.libraries.length && page !== 'legacy' && page !== 'settings' ? <div className="empty"><div className="empty-icon">＋</div><h2>建立你的第一个资料库</h2><p>选择一个空目录，再导入文件并填写资料信息。</p><button className="primary" onClick={() => setCreateOpen(true)}>设置资料库根目录</button></div> : page === 'settings' ? <SettingsPage snapshot={snapshot} refresh={refresh} onError={setError} /> : <>
+        <div className="search-toolbar"><input className="search-input" aria-label="搜索资料" placeholder="搜索文件名、标题、公司、标签或原文…" value={term} onChange={e => {
+            setTerm(e.target.value);
+            setOffset(0);
+          }} />{page === 'library' && <><select aria-label="搜索资料库范围" value={scope} onChange={e => {
+              setScope(e.target.value);
+              setOffset(0);
+            }}><option value="all">全部资料库</option>{snapshot.libraries.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}</select><select aria-label="公司筛选" value={company} onChange={e => {
+              setCompany(e.target.value);
+              setOffset(0);
+            }}><option value="">全部公司</option>{companies.map(c => <option key={c} value={c}>{c}</option>)}</select><label className="checkbox"><input type="checkbox" checked={includeDeleted} onChange={e => {
+                setIncludeDeleted(e.target.checked);
+                setOffset(0);
+              }} />含已删除</label></>}</div>
+        <div className="content-split"><section className="results-pane"><div className="result-summary"><span>{loading ? '搜索中…' : total.toLocaleString() + ' 个结果'}{category && page === 'library' ? ' · ' + category : ''}</span><button onClick={() => {
+                setRevision(r => r + 1);
+                void refresh();
+              }}>刷新</button></div>
+          <div className="table-scroll"><table><thead><tr><th>资料 / 标题</th><th>{page === 'legacy' ? '原分类' : '资料库 / 分类'}</th><th>{page === 'legacy' ? '扫描时间' : '公司'}</th><th>{page === 'legacy' ? '导入' : '大小 / 状态'}</th></tr></thead><tbody>{page === 'legacy' ? legacy.rows.map(r => <tr key={r.id}><td><strong>{r.fileName}</strong><small>{r.filePath}</small></td><td>{r.type}</td><td>{r.scannedAt.slice(0, 10)}</td><td><button disabled={busy || !currentLibrary?.available} onClick={() => void enqueue([r.filePath])}>导入</button></td></tr>) : results.rows.map(a => <tr key={a.id} tabIndex={0} className={selected?.id === a.id ? 'selected' : ''} onClick={() => select(a)} onDoubleClick={() => void open(a)} onKeyDown={e => {
+                    if (e.key === 'Enter' && e.target === e.currentTarget) void open(a);
+                  }} onContextMenu={e => {
+                    e.preventDefault();
+                    select(a);
+                    setContext({
+                      x: Math.min(e.clientX, window.innerWidth - 220),
+                      y: Math.min(e.clientY, window.innerHeight - 310),
+                      asset: a
+                    });
+                  }}><td><strong>{a.title || a.fileName}</strong><small>{a.kind === 'directory' ? '文件夹 · ' : ''}{a.fileName}</small>{!!a.matchedFileCount && <div className="file-match-preview"><span>命中 {a.matchedFileCount} 个内部文件</span>{a.matchedFiles?.slice(0, 3).map(file => <code key={file.id}>{file.relativePath}</code>)}<button onClick={e => {
+                          e.stopPropagation();
+                          setFilesPanel({
+                            asset: a,
+                            term
+                          });
+                        }} onDoubleClick={e => e.stopPropagation()}>查看命中文件</button></div>}</td><td>{a.libraryName}<small>{a.categoryName}{snapshot.libraries.find(l => l.id === a.libraryId)?.available ? '' : ' · 库不可用'}</small></td><td>{a.company || '—'}</td><td>{sizeText(a.size)}<small className={a.state === 'active' ? '' : 'warning'}>{stateNames[a.state]}</small></td></tr>)}</tbody></table>{!loading && !total && <div className="empty compact"><h3>没有找到文件</h3><p>调整搜索条件，或拖拽文件到窗口开始导入。</p></div>}</div>
+          <footer className="pagination"><span>{total ? offset + 1 : 0}–{Math.min(offset + 50, total)} / {total.toLocaleString()}</span><div className="row"><button disabled={offset === 0 || loading} onClick={() => setOffset(Math.max(0, offset - 50))}>上一页</button><button disabled={offset + 50 >= total || loading} onClick={() => setOffset(offset + 50)}>下一页</button></div></footer>
+        </section>
+        {page === 'library' && <aside className="detail-pane">{selected ? <><div className="detail-heading"><small>{selected.libraryName} / {selected.categoryName}</small><h2>{selected.title || selected.fileName}</h2><code>{selected.relativePath}</code><p>{selected.kind === 'directory' ? '文件夹 · ' : ''}{sizeText(selected.size)} · {stateNames[selected.state]}</p></div><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected)}>{selected.kind === 'directory' ? '打开文件夹' : '打开'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected, true)}>定位</button></div>{selected.kind === 'directory' && <section className="folder-index-controls">{!!selected.matchedFileCount && <><h3>命中的内部文件</h3>{selected.matchedFiles?.map(file => <div className="detail-file-match" key={file.id}><code>{file.relativePath}</code><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file)}>打开文件</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file, true)}>定位文件</button></div></div>)}</>}<div className="row"><button onClick={() => setFilesPanel({
+                    asset: selected,
+                    term: selected.matchedFileCount ? term : ''
+                  })}>{selected.matchedFileCount ? '全部命中文件（' + selected.matchedFileCount + '）' : '查看内部文件索引'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void run(async () => {
+                    select(await window.electronAPI.refreshFolderIndex(selected.id));
+                  })}>更新内部文件索引</button></div></section>}<MetadataEditor key={selected.id} draft={draft} onChange={update => setDraft(update)} fileName={selected.fileName} categories={categoriesFor(selected.libraryId)} disabled={busy} onCategory={name => {
+                if (!categoriesFor(selected.libraryId).some(c => c.name === name)) setError('模型建议分类“' + name + '”，请通过新增分类显式创建；信息分析不会移动文件');
+              }} /><button className="primary full" disabled={busy} onClick={() => void run(async () => {
+                select(await window.electronAPI.editAsset(selected.id, readDraft(draft)));
+              })}>保存信息</button><div className="file-controls"><h3>文件位置</h3><label>文件名<input value={fileName} onChange={e => setFileName(e.target.value)} disabled={busy} /></label><label>分类<select value={detailCategory} onChange={e => setDetailCategory(Number(e.target.value))} disabled={busy}>{categoriesFor(selected.libraryId).map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label><button disabled={busy || selected.state === 'deleted'} onClick={() => void run(async () => {
+                  select(await window.electronAPI.relocate(crypto.randomUUID(), selected.id, detailCategory, fileName));
+                })}>应用文件名和分类</button><p className="hint">只保存信息不会移动文件。同名自动增加数字后缀。</p><button className="danger" disabled={busy || selected.state === 'deleted'} onClick={() => setDeleteConfirm(true)}>移入回收站</button></div></> : <div className="empty compact"><h3>文件详情</h3><p>选择文件查看与编辑信息</p></div>}</aside>}
+        </div>
+      </>}
+      {!!snapshot?.tasks.length && <div className="task-strip">{[...snapshot.tasks.filter(t => t.id === activeTask?.id), ...snapshot.tasks.filter(t => t.id !== activeTask?.id)].slice(0, 3).map(t => <div key={t.id}><span>{t.asset.fileName} · {stageNames[t.stage]} {t.progress && ' · ' + t.progress.completed + '/' + t.progress.total} {t.error && '：' + t.error}</span><button disabled={busy} onClick={() => void run(() => window.electronAPI.retryTask(t.id))}>核验并重试</button>{busy && activeTask?.id === t.id && t.kind !== 'delete' && <button onClick={() => window.electronAPI.cancelTask(t.id)}>取消操作</button>}{t.assetId && <button onClick={() => {
+            void detail(t.assetId!);
+            setPage('library');
+          }}>查看文件</button>}</div>)}{snapshot.tasks.length > 3 && <small>另有 {snapshot.tasks.length - 3} 个待处理任务；处理后会继续显示。</small>}</div>}
+    </div>
+    {dragging && <div className="drop-overlay"><strong>放入文件或文件夹，加入导入队列</strong><span>{currentLibrary?.name || '请先建立资料库'}</span></div>}
+    {context && <div className="context-backdrop" onClick={() => setContext(null)} onContextMenu={e => {
+      e.preventDefault();
+      setContext(null);
+    }}><div className="context-menu" role="menu" style={{
+        left: context.x,
+        top: context.y
+      }} onClick={e => e.stopPropagation()}>{[context.asset.kind === 'directory' ? '打开文件夹' : '打开', '在资源管理器 / Finder 中定位', '重命名', '修改信息', '换分类', '删除'].map((label, i) => <button role="menuitem" key={label} disabled={busy || context.asset.state === 'deleted' && i !== 3} onClick={() => {
+          const a = context.asset;
+          select(a);
+          setContext(null);
+          if (i < 2) void open(a, i === 1);else if (i === 5) setDeleteConfirm(true);else {
+            setTimeout(() => document.querySelector<HTMLInputElement>(i === 2 ? '.file-controls input' : i === 4 ? '.file-controls select' : '.metadata-form input')?.focus(), 0);
+          }
+        }}>{label}</button>)}</div></div>}
+    {filesPanel && <IndexedFilesPanel key={filesPanel.asset.id} asset={filesPanel.asset} initialTerm={filesPanel.term} busy={busy} onClose={() => setFilesPanel(null)} />}
+    {createOpen && <div className="modal-backdrop"><section className="modal small"><h2>登记资料库</h2><p>新资料库使用空目录。已登记的目录可直接重新打开。</p><label>根目录<div className="input-actions"><input value={root} onChange={e => setRoot(e.target.value)} placeholder="选择目录" /><button disabled={busy} onClick={() => {
+              void window.electronAPI.selectFolder().then(p => {
+                if (p) setRoot(p);
+              }).catch(e => setError(e.message));
+            }}>选择</button></div></label><label>资料库名称<input value={libraryName} onChange={e => setLibraryName(e.target.value)} placeholder="默认使用目录名称" /></label><p className="hint">归档结构：根目录 / 分类 / 文件或文件夹</p><div className="row"><button className="primary" disabled={busy || !root} onClick={() => void run(async () => {
+            await window.electronAPI.createLibrary(root, libraryName);
+            setCreateOpen(false);
+          })}>登记并使用</button><button disabled={busy} onClick={() => setCreateOpen(false)}>关闭</button></div>{error && <p className="error">{error}</p>}</section></div>}
+    {categoryOpen && <div className="modal-backdrop"><section className="modal small"><h2>新增分类</h2><p>{snapshot?.libraries.find(l => l.id === newCategoryLibrary)?.name}</p><label>分类名称<input value={categoryName} onChange={e => setCategoryName(e.target.value)} autoFocus /></label><div className="row"><button className="primary" disabled={busy || !categoryName} onClick={() => void run(async () => {
+            await window.electronAPI.addCategory(newCategoryLibrary, categoryName);
+            setCategoryOpen(false);
+          })}>新增</button><button onClick={() => setCategoryOpen(false)}>关闭</button></div>{error && <p className="error">{error}</p>}</section></div>}
+    {deleteConfirm && selected && <div className="modal-backdrop"><section className="modal small"><h2>移入系统回收站</h2><p>{selected.fileName}</p><p>文件移入回收站后仍保留资料信息，可通过“含已删除”查看。</p><div className="row"><button className="danger" disabled={busy} onClick={() => void run(async () => {
+            await window.electronAPI.deleteAsset(selected.id);
+            await detail(selected.id);
+            setDeleteConfirm(false);
+          })}>确认移入回收站</button><button disabled={busy} onClick={() => setDeleteConfirm(false)}>取消</button></div>{error && <p className="error">{error}</p>}</section></div>}
+    {showQueue && <div className="modal-backdrop"><section className="modal import-modal"><div className="row between"><div><h2>导入队列</h2><p>每个文件或文件夹单独填写信息，确认后移动归档</p></div><button onClick={() => setShowQueue(false)}>收起</button></div><div className="import-split"><aside className="queue-list">{queue.map(q => <button key={q.id} className={queueItem?.id === q.id ? 'selected' : ''} disabled={busy && q.id !== queueItem?.id} onClick={() => setQueueId(q.id)}><strong>{q.fileName}</strong><small>{snapshot?.libraries.find(l => l.id === q.libraryId)?.name} · {q.status === 'done' ? '已归档' : q.status === 'working' ? '处理中' : q.status === 'error' ? '失败，可重试' : '待填写'}</small></button>)}{!queue.length && <p>拖拽或选择文件后显示在这里。</p>}</aside><div className="queue-editor">{queueItem && <><h3>{queueItem.fileName}</h3><code>{queueItem.source}</code><p>{queueItem.kind === 'directory' ? '文件夹整体归档；保留内部结构，索引各级内部文件名和路径 · ' : ''}{sizeText(queueItem.size)}</p>{queueItem.status === 'done' ? <><p className="success">已归档</p><button onClick={() => {
+                  if (queueItem.assetId) void detail(queueItem.assetId);
+                  setShowQueue(false);
+                  setPage('library');
+                }}>查看详情</button></> : <><label>归档分类<div className="input-actions"><select value={queueItem.categoryId} disabled={busy} onChange={e => updateQueue(queueItem.id, q => ({
+                      ...q,
+                      categoryId: Number(e.target.value),
+                      categoryEdited: true
+                    }))}>{categoriesFor(queueItem.libraryId).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select><button disabled={busy} onClick={() => {
+                      setNewCategoryLibrary(queueItem.libraryId);
+                      setCategoryName('');
+                      setCategoryOpen(true);
+                    }}>新增分类</button></div></label><MetadataEditor key={queueItem.id} draft={queueItem.draft} onChange={update => updateQueue(queueItem.id, q => ({
+                  ...q,
+                  draft: update(q.draft)
+                }))} fileName={queueItem.fileName} categories={categoriesFor(queueItem.libraryId)} disabled={busy} onCategory={name => suggestCategory(name, categoriesFor(queueItem.libraryId), id => updateQueue(queueItem.id, q => q.categoryEdited ? q : {
+                  ...q,
+                  categoryId: id
+                }), queueItem.categoryEdited)} />{queueItem.error && <p className="error">{queueItem.error}</p>}{queueItem.status === 'working' && queueItem.taskId && <div className="row"><span>{activeTask ? stageNames[activeTask.stage] : '准备资料…'}{activeTask?.progress && ' · ' + activeTask.progress.completed + '/' + activeTask.progress.total}</span><button onClick={() => window.electronAPI.cancelTask(queueItem.taskId!)}>取消操作</button></div>}<div className="row"><button className="primary" disabled={busy} onClick={() => void commitQueue(queueItem)}>确认并归档</button><button disabled={busy} onClick={() => setQueue(q => q.filter(item => item.id !== queueItem.id))}>移出队列</button></div></>}</>}</div></div>{error && <p className="error">{error}</p>}</section></div>}
+  </div>;
 }

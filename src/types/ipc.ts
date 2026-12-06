@@ -1,34 +1,43 @@
-import type { SearchResult, StorageInfo } from '../../electron/storage-types'
-export type { SearchResult, StorageInfo } from '../../electron/storage-types'
-
-export interface ScanProgress {
-  count: number
-  currentPath: string
-  skipped: string[]
-}
-
-export interface ScanResult {
-  ok: boolean
-  totalFiles?: number
-  skippedPaths?: string[]
-  cancelled?: boolean
-  error?: string
-}
-
+import type { AppSnapshot, Asset, Category, LegacyRecord, Library, LLMCandidate, LLMConfig, LLMSettings, Metadata, PreparedImport, SearchPage, SearchQuery, FileTask, IndexedFilePage } from '../../electron/storage-types';
+export type * from '../../electron/storage-types';
+export { emptyMetadata } from '../../electron/storage-types';
 export interface ElectronAPI {
-  getStorageInfo: () => Promise<StorageInfo>
-  openDataDirectory: () => Promise<void>
-  startScan: (root: string, type: string) => Promise<ScanResult>
-  cancelScan: () => void
-  deleteRoot: (root: string) => Promise<{ deletedCount: number }>
-  onProgress: (cb: (progress: ScanProgress) => void) => () => void
-  search: (term: string, limit: number, offset: number, type?: string) => Promise<{ rows: SearchResult[]; total: number }>
-  selectFolder: () => Promise<string | null>
-  openInExplorer: (filePath: string) => Promise<void>
+  snapshot(): Promise<AppSnapshot>;
+  createLibrary(root: string, name: string): Promise<Library>;
+  switchLibrary(id: number): Promise<void>;
+  addCategory(libraryId: number, name: string): Promise<Category>;
+  selectFolder(): Promise<string | null>;
+  selectFiles(): Promise<string[]>;
+  pathForFile(file: File): string;
+  prepareImport(libraryId: number, paths: string[]): Promise<PreparedImport[]>;
+  importFile(taskId: string, libraryId: number, source: string, categoryId: number, metadata: Metadata): Promise<Asset>;
+  cancelTask(id: string): void;
+  retryTask(id: string): Promise<void>;
+  onTask(callback: (task: FileTask) => void): () => void;
+  search(query: SearchQuery): Promise<SearchPage>;
+  companies(): Promise<string[]>;
+  asset(id: number): Promise<Asset>;
+  editAsset(id: number, metadata: Metadata): Promise<Asset>;
+  relocate(taskId: string, id: number, categoryId: number, fileName: string): Promise<Asset>;
+  deleteAsset(id: number): Promise<void>;
+  openAsset(id: number): Promise<void>;
+  locateAsset(id: number): Promise<void>;
+  openIndexedFile(id: number): Promise<void>;
+  locateIndexedFile(id: number): Promise<void>;
+  indexedFiles(assetId: number, term: string, limit: number, offset: number): Promise<IndexedFilePage>;
+  refreshFolderIndex(id: number): Promise<Asset>;
+  legacy(term: string, limit: number, offset: number): Promise<{
+    rows: LegacyRecord[];
+    total: number;
+  }>;
+  getLLMConfig(): Promise<LLMConfig>;
+  saveLLMConfig(settings: LLMSettings): Promise<LLMConfig>;
+  analyze(id: string, rawText: string, fileName: string, categories: string[]): Promise<LLMCandidate>;
+  cancelAnalysis(id: string): void;
+  openDataDirectory(): Promise<void>;
 }
-
 declare global {
   interface Window {
-    electronAPI: ElectronAPI
+    electronAPI: ElectronAPI;
   }
 }
