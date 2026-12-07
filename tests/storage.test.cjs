@@ -267,6 +267,39 @@ test('local library integration',async t => {
       await assert.rejects(service.pathForIndexedFile(file.id),/重定向/); await assert.rejects(service.refreshFolderIndex(a.id),/符号链接/); assert.equal((await search({ term:'原生改名' })).rows[0].id,a.id); assert.equal(await fs.readFile(path.join(external,'原生改名.txt'),'utf8'),'不能打开到外部');
       await fs.unlink(path.join(root,'附件')); await fs.rename(path.join(root,'旧附件'),path.join(root,'附件'));
     });
+
+    await t.test('folder image-index opt-out keeps every file and persists through edits, moves, restart and reindex',async () => {
+      const root=path.join(directory,'相册跳图演示'); await fs.mkdir(path.join(root,'照片','深层'),{ recursive:true });
+      const contents={ '照片/IMG_SKIP_0830.JPG':'jpeg bytes','照片/深层/IMG_SKIP_0831.heic':'heic bytes','照片/深层/IMG_SKIP_0832.PNG':'png bytes','相册说明.pdf':'document','影片.mp4':'video' };
+      for (const [relative,text] of Object.entries(contents)) await fs.writeFile(path.join(root,...relative.split('/')),text);
+      const taskId=randomUUID(),a=await service.importFile(l1.id,root,await cat(l1.id,'文档'),m('相册索引公司'),taskId,{ skipImageIndex:true });
+      assert.equal(a.skipImageIndex,true); assert.equal(a.size,Object.values(contents).reduce((n,text) => n+Buffer.byteLength(text),0)); assert.equal(await exists(root),false);
+      let actual=await service.pathForAsset(a.id); for (const [relative,text] of Object.entries(contents)) assert.equal(await fs.readFile(path.join(actual,...relative.split('/')),'utf8'),text);
+      const files=await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 }); assert.deepEqual(files.rows.map(f => f.fileName).sort(),['影片.mp4','相册说明.pdf'].sort());
+      assert.equal((await search({ term:'IMG_SKIP_' })).total,0); assert.equal((await search({ term:'IMG_SKIP_',regex:true })).total,0); assert.equal((await search({ company:'相册索引公司' })).rows[0].id,a.id);
+      const task=await storage.request({ operation:'taskDetail',id:taskId }); assert.equal(task.asset.skipImageIndex,true); assert.equal(task.entries.filter(e => e.kind==='file').length,5); assert.ok(task.entries.filter(e => e.kind==='file').every(e => /^[a-f0-9]{64}$/.test(e.digest)));
+      await service.edit(a.id,m('相册索引公司')); assert.equal((await service.asset(a.id)).skipImageIndex,true);
+      const moved=await service.relocate(a.id,await cat(l1.id,'游戏'),'跳图相册移动后'); assert.equal(moved.skipImageIndex,true); actual=await service.pathForAsset(a.id); assert.equal(await fs.readFile(path.join(actual,'照片','IMG_SKIP_0830.JPG'),'utf8'),'jpeg bytes');
+      await storage.close(); await storage.initialize(dataPath); assert.equal((await service.asset(a.id)).skipImageIndex,true);
+      await fs.writeFile(path.join(actual,'照片','IMG_SKIP_NEW.avif'),'new image'); await fs.writeFile(path.join(actual,'新增说明.txt'),'new document');
+      const updated=await service.refreshFolderIndex(a.id); assert.equal(updated.skipImageIndex,true); assert.equal(updated.size,a.size+Buffer.byteLength('new imagenew document')); assert.equal((await search({ term:'IMG_SKIP_' })).total,0);
+      assert.equal((await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 })).total,3); assert.equal((await search({ term:'新增说明' })).rows[0].id,a.id);
+    });
+    await t.test('default folders and standalone images remain searchable; invalid options retain source files',async () => {
+      const root=path.join(directory,'默认全部索引相册'); await fs.mkdir(root); await fs.writeFile(path.join(root,'DEFAULT_IMAGE_0830.webp'),'image');
+      const a=await service.importFile(l2.id,root,await cat(l2.id,'其他'),m()); assert.equal(a.skipImageIndex,false); assert.equal((await search({ term:'DEFAULT_IMAGE_0830' })).rows[0].id,a.id);
+      const sourcePath=await source('STANDALONE_IMAGE_0830.jpg','image'); await assert.rejects(service.importFile(l2.id,sourcePath,await cat(l2.id,'其他'),m(),randomUUID(),{ skipImageIndex:true }),/仅适用于文件夹/); assert.ok(await exists(sourcePath));
+      await assert.rejects(service.importFile(l2.id,sourcePath,await cat(l2.id,'其他'),m(),randomUUID(),{ skipImageIndex:'yes' }),/布尔/); assert.ok(await exists(sourcePath));
+      const single=await service.importFile(l2.id,sourcePath,await cat(l2.id,'其他'),m()); assert.equal((await search({ term:'STANDALONE_IMAGE_0830' })).rows[0].id,single.id);
+    });
+    await t.test('ready folder recovery honors the saved image-index choice while preserving all image bytes',async () => {
+      const { scanDirectoryAsset,DirectoryTransfer }=require(path.join(runtime,'directory-transfer.js'));
+      const sourcePath=await folder('恢复跳图源'); await fs.writeFile(path.join(sourcePath,'附件','RECOVERY_IMAGE_0830.tiff'),'recovery image'); const sourceIdentity=idOf(await fs.stat(sourcePath)),entries=await scanDirectoryAsset(sourcePath);
+      const task={ id:randomUUID(),kind:'import',libraryId:l1.id,source:sourcePath,target:path.join(l1.root,'文档','恢复跳图相册'),sourceIdentity,entries,stage:'planned',createdAt:new Date().toISOString(),asset:{ ...m(),kind:'directory',skipImageIndex:true,libraryId:l1.id,categoryId:await cat(l1.id,'文档'),relativePath:'文档/恢复跳图相册',fileName:'恢复跳图相册',originalName:'恢复跳图源',sourcePath,size:entries.filter(e => e.kind==='file').reduce((n,e) => n+e.sourceIdentity.size,0),importedAt:new Date().toISOString(),modifiedAt:new Date().toISOString(),state:'active' } };
+      await storage.request({ operation:'taskBegin',task }); const transfer=new DirectoryTransfer(async (task,stage) => { if (stage) task.stage=stage; await storage.request({ operation:'taskSave',task }); },() => {},digest,async () => {}); await transfer.create(task);
+      await storage.close(); await storage.initialize(dataPath); await service.recover(task.id); assert.equal(await exists(sourcePath),false);
+      const a=(await search({ term:'恢复跳图相册' })).rows[0]; assert.equal(a.skipImageIndex,true); assert.equal(await fs.readFile(path.join(await service.pathForAsset(a.id),'附件','RECOVERY_IMAGE_0830.tiff'),'utf8'),'recovery image'); assert.equal((await search({ term:'RECOVERY_IMAGE_0830' })).total,0); assert.equal((await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 })).total,2);
+    });
     await t.test('10,000 nested index entries stay grouped and leave the calling thread responsive',async () => {
       const root=path.join(directory,'内部索引性能目录'); await fs.mkdir(root); const a=await service.importFile(l1.id,root,await cat(l1.id,'文档'),m());
       const entries=Array.from({ length:10000 },(_,i) => ({ kind:'file',relativePath:'深层/内部性能-'+String(i).padStart(6,'0')+'.txt',sourceIdentity:{ dev:1,ino:i+1,size:1,mtimeMs:Date.now() } }));

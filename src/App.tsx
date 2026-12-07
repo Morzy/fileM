@@ -5,6 +5,7 @@ import SettingsPage from './pages/SettingsPage';
 import type { AppSnapshot, Asset, Category, FileTask, LegacyRecord, PreparedImport, SearchPage, SearchHit, IndexedFile } from './types/ipc';
 type Page = 'library' | 'legacy' | 'settings';
 interface QueueItem extends PreparedImport {
+  skipImageIndex: boolean;
   taskId?: string;
   id: string;
   libraryId: number;
@@ -208,6 +209,7 @@ export default function App() {
           libraryId: currentLibrary.id,
           draft: makeDraft(),
           categoryEdited: false,
+          skipImageIndex: false,
           status: 'ready'
         });
       }
@@ -239,7 +241,9 @@ export default function App() {
     }));
     await run(async () => {
       try {
-        const a = await window.electronAPI.importFile(taskId, q.libraryId, q.source, q.categoryId, value);
+        const a = await window.electronAPI.importFile(taskId, q.libraryId, q.source, q.categoryId, value, q.kind === 'directory' ? {
+          skipImageIndex: q.skipImageIndex
+        } : undefined);
         updateQueue(q.id, current => ({
           ...current,
           status: 'done',
@@ -378,7 +382,7 @@ export default function App() {
                         }} onDoubleClick={e => e.stopPropagation()}>查看命中文件</button></div>}</td><td>{a.libraryName}<small>{a.categoryName}{snapshot.libraries.find(l => l.id === a.libraryId)?.available ? '' : ' · 库不可用'}</small></td><td>{a.company || '—'}</td><td>{sizeText(a.size)}<small className={a.state === 'active' ? '' : 'warning'}>{stateNames[a.state]}</small></td></tr>)}</tbody></table>{!loading && !total && <div className="empty compact"><h3>没有找到文件</h3><p>调整搜索条件，或拖拽文件到窗口开始导入。</p></div>}</div>
           <footer className="pagination"><span>{total ? offset + 1 : 0}–{Math.min(offset + 50, total)} / {total.toLocaleString()}</span><div className="row"><button disabled={offset === 0 || loading} onClick={() => setOffset(Math.max(0, offset - 50))}>上一页</button><button disabled={offset + 50 >= total || loading} onClick={() => setOffset(offset + 50)}>下一页</button></div></footer>
         </section>
-        {page === 'library' && <aside className="detail-pane">{selected ? <><div className="detail-heading"><small>{selected.libraryName} / {selected.categoryName}</small><h2>{selected.title || selected.fileName}</h2><code>{selected.relativePath}</code><p>{selected.kind === 'directory' ? '文件夹 · ' : ''}{sizeText(selected.size)} · {stateNames[selected.state]}</p></div><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected)}>{selected.kind === 'directory' ? '打开文件夹' : '打开'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected, true)}>定位</button></div>{selected.kind === 'directory' && <section className="folder-index-controls">{!!selected.matchedFileCount && <><h3>命中的内部文件</h3>{selected.matchedFiles?.map(file => <div className="detail-file-match" key={file.id}><code>{file.relativePath}</code><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file)}>打开文件</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file, true)}>定位文件</button></div></div>)}</>}<div className="row"><button onClick={() => setFilesPanel({
+        {page === 'library' && <aside className="detail-pane">{selected ? <><div className="detail-heading"><small>{selected.libraryName} / {selected.categoryName}</small><h2>{selected.title || selected.fileName}</h2><code>{selected.relativePath}</code><p>{selected.kind === 'directory' ? '文件夹 · ' : ''}{sizeText(selected.size)} · {stateNames[selected.state]}</p></div><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected)}>{selected.kind === 'directory' ? '打开文件夹' : '打开'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected, true)}>定位</button></div>{selected.kind === 'directory' && <section className="folder-index-controls">{selected.skipImageIndex && <p className="hint">此文件夹已跳过图片索引，更新内部索引时继续使用该设置。</p>}{!!selected.matchedFileCount && <><h3>命中的内部文件</h3>{selected.matchedFiles?.map(file => <div className="detail-file-match" key={file.id}><code>{file.relativePath}</code><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file)}>打开文件</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file, true)}>定位文件</button></div></div>)}</>}<div className="row"><button onClick={() => setFilesPanel({
                     asset: selected,
                     term: selected.matchedFileCount ? term : '',
                     regex
@@ -443,7 +447,10 @@ export default function App() {
                       setNewCategoryLibrary(queueItem.libraryId);
                       setCategoryName('');
                       setCategoryOpen(true);
-                    }}>新增分类</button></div></label><MetadataEditor key={queueItem.id} draft={queueItem.draft} onChange={update => updateQueue(queueItem.id, q => ({
+                    }}>新增分类</button></div></label>{queueItem.kind === 'directory' && <div className="folder-index-option"><button type="button" className="index-toggle" role="switch" aria-label="跳过图片索引" aria-checked={queueItem.skipImageIndex} disabled={busy} onClick={() => updateQueue(queueItem.id, q => ({
+                    ...q,
+                    skipImageIndex: !q.skipImageIndex
+                  }))}>跳过图片索引：{queueItem.skipImageIndex ? '开启' : '关闭'}</button><p className="hint">适合相册。按扩展名识别图片；图片完整归档，开启后不加入内部文件索引，其他文件照常索引。</p></div>}<MetadataEditor key={queueItem.id} draft={queueItem.draft} onChange={update => updateQueue(queueItem.id, q => ({
                   ...q,
                   draft: update(q.draft)
                 }))} fileName={queueItem.fileName} categories={categoriesFor(queueItem.libraryId)} disabled={busy} onCategory={name => suggestCategory(name, categoriesFor(queueItem.libraryId), id => updateQueue(queueItem.id, q => q.categoryEdited ? q : {

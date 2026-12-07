@@ -31,7 +31,11 @@ export interface Category {
 }
 export type AssetState = 'active' | 'pending-cleanup' | 'missing' | 'deleted';
 export type AssetKind = 'file' | 'directory';
+export interface ImportOptions {
+  skipImageIndex?: boolean;
+}
 export interface Asset extends Metadata {
+  skipImageIndex?: boolean;
   kind: AssetKind;
   id: number;
   libraryId: number;
@@ -49,6 +53,7 @@ export interface Asset extends Metadata {
   state: AssetState;
 }
 export interface AssetInput extends Metadata {
+  skipImageIndex?: boolean;
   kind: AssetKind;
   libraryId: number;
   categoryId: number;

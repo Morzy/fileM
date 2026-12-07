@@ -338,6 +338,10 @@ class JsonlStore {
     }
   }
 }
+const imageExtensions = /* @__PURE__ */ new Set([".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".avif", ".jxl", ".svg", ".ico", ".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".raf", ".pef", ".srw"]);
+function isImageFile(relativePath) {
+  return imageExtensions.has(path.extname(relativePath).toLowerCase());
+}
 const terminal = /* @__PURE__ */ new Set(["done", "cancelled", "failed"]);
 const stages = /* @__PURE__ */ new Set(["planned", "target-created", "ready", "committed", "pending-cleanup", "done", "failed", "cancelled", "needs-review"]);
 const normalized = (p) => process.platform === "win32" ? p.toLowerCase() : p;
@@ -382,6 +386,8 @@ class StorageEngine {
     validation.positiveId(a.libraryId);
     validation.positiveId(a.categoryId);
     validation.metadata(a);
+    if (a.skipImageIndex !== void 0 && typeof a.skipImageIndex !== "boolean") throw new Error("图片索引选项无效");
+    if (a.kind !== "directory" && a.skipImageIndex) throw new Error("图片索引选项仅适用于文件夹");
     if (!["file", "directory"].includes(a.kind) || !["active", "pending-cleanup", "missing", "deleted"].includes(a.state) || !Number.isSafeInteger(a.size) || a.size < 0) throw new Error("资产类型、状态或大小无效");
     const category = this.store.get("category", a.categoryId);
     if (!this.store.get("library", a.libraryId) || !category || category.libraryId !== a.libraryId) throw new Error("分类不属于所属资料库");
@@ -539,7 +545,7 @@ class StorageEngine {
   }
   fileChanges(a, entries, counters) {
     if (a.kind !== "directory") throw new Error("只能为文件夹建立内部文件索引");
-    const files = entries.filter((e) => e.kind === "file"), remaining = /* @__PURE__ */ new Set(), changes = [];
+    const files = entries.filter((e) => e.kind === "file" && (!a.skipImageIndex || !isImageFile(e.relativePath))), remaining = /* @__PURE__ */ new Set(), changes = [];
     const existing = this.filesByAsset.get(a.id) || /* @__PURE__ */ new Map();
     for (const e of files) {
       validEntry(e);

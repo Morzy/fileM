@@ -7462,6 +7462,7 @@ function App() {
           libraryId: currentLibrary.id,
           draft: makeDraft(),
           categoryEdited: false,
+          skipImageIndex: false,
           status: "ready"
         });
       }
@@ -7493,7 +7494,9 @@ function App() {
     }));
     await run(async () => {
       try {
-        const a = await window.electronAPI.importFile(taskId, q2.libraryId, q2.source, q2.categoryId, value);
+        const a = await window.electronAPI.importFile(taskId, q2.libraryId, q2.source, q2.categoryId, value, q2.kind === "directory" ? {
+          skipImageIndex: q2.skipImageIndex
+        } : void 0);
         updateQueue(q2.id, (current) => ({
           ...current,
           status: "done",
@@ -7804,6 +7807,7 @@ function App() {
               /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void open(selected, true), children: "定位" })
             ] }),
             selected.kind === "directory" && /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "folder-index-controls", children: [
+              selected.skipImageIndex && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: "此文件夹已跳过图片索引，更新内部索引时继续使用该设置。" }),
               !!selected.matchedFileCount && /* @__PURE__ */ jsxRuntimeExports.jsxs(jsxRuntimeExports.Fragment, { children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "命中的内部文件" }),
                 selected.matchedFiles?.map((file) => /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "detail-file-match", children: [
@@ -8006,6 +8010,16 @@ function App() {
                   setCategoryOpen(true);
                 }, children: "新增分类" })
               ] })
+            ] }),
+            queueItem.kind === "directory" && /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "folder-index-option", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsxs("button", { type: "button", className: "index-toggle", role: "switch", "aria-label": "跳过图片索引", "aria-checked": queueItem.skipImageIndex, disabled: busy, onClick: () => updateQueue(queueItem.id, (q2) => ({
+                ...q2,
+                skipImageIndex: !q2.skipImageIndex
+              })), children: [
+                "跳过图片索引：",
+                queueItem.skipImageIndex ? "开启" : "关闭"
+              ] }),
+              /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: "适合相册。按扩展名识别图片；图片完整归档，开启后不加入内部文件索引，其他文件照常索引。" })
             ] }),
             /* @__PURE__ */ jsxRuntimeExports.jsx(MetadataEditor, { draft: queueItem.draft, onChange: (update) => updateQueue(queueItem.id, (q2) => ({
               ...q2,

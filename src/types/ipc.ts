@@ -1,4 +1,4 @@
-import type { AppSnapshot, Asset, Category, LegacyRecord, Library, LLMCandidate, LLMConfig, LLMSettings, Metadata, PreparedImport, SearchPage, SearchQuery, FileTask, IndexedFilePage } from '../../electron/storage-types';
+import type { AppSnapshot, Asset, Category, LegacyRecord, Library, LLMCandidate, LLMConfig, LLMSettings, Metadata, PreparedImport, SearchPage, SearchQuery, FileTask, IndexedFilePage, ImportOptions } from '../../electron/storage-types';
 export type * from '../../electron/storage-types';
 export { emptyMetadata } from '../../electron/storage-types';
 export interface ElectronAPI {
@@ -10,7 +10,7 @@ export interface ElectronAPI {
   selectFiles(): Promise<string[]>;
   pathForFile(file: File): string;
   prepareImport(libraryId: number, paths: string[]): Promise<PreparedImport[]>;
-  importFile(taskId: string, libraryId: number, source: string, categoryId: number, metadata: Metadata): Promise<Asset>;
+  importFile(taskId: string, libraryId: number, source: string, categoryId: number, metadata: Metadata, options?: ImportOptions): Promise<Asset>;
   cancelTask(id: string): void;
   retryTask(id: string): Promise<void>;
   onTask(callback: (task: FileTask) => void): () => void;

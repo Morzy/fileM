@@ -2,6 +2,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { JsonlStore, type RecordChange, type RecordType, type Counters } from './jsonl-store';
 import { metadata, filename, positiveId, object } from './validation';
+import { isImageFile } from './index-policy';
 import { getWorkerPath } from './storage-path';
 import type { Asset, AssetInput, Category, DirectoryEntry, FileTask, IndexedFile, IndexedFilePage, LegacyRecord, Library, SearchHit, SearchPage, SearchQuery, StorageCommand, StorageInfo } from './storage-types';
 type StoredAsset = AssetInput & {
@@ -57,6 +58,8 @@ export class StorageEngine {
     positiveId(a.libraryId);
     positiveId(a.categoryId);
     metadata(a);
+    if (a.skipImageIndex !== undefined && typeof a.skipImageIndex !== 'boolean') throw new Error('图片索引选项无效');
+    if (a.kind !== 'directory' && a.skipImageIndex) throw new Error('图片索引选项仅适用于文件夹');
     if (!['file', 'directory'].includes(a.kind) || !['active', 'pending-cleanup', 'missing', 'deleted'].includes(a.state) || !Number.isSafeInteger(a.size) || a.size < 0) throw new Error('资产类型、状态或大小无效');
     const category = this.store.get<Category>('category', a.categoryId);
     if (!this.store.get<Library>('library', a.libraryId) || !category || category.libraryId !== a.libraryId) throw new Error('分类不属于所属资料库');
@@ -219,7 +222,7 @@ export class StorageEngine {
   }
   private fileChanges(a: StoredAsset, entries: DirectoryEntry[], counters: Counters): RecordChange[] {
     if (a.kind !== 'directory') throw new Error('只能为文件夹建立内部文件索引');
-    const files = entries.filter(e => e.kind === 'file'),
+    const files = entries.filter(e => e.kind === 'file' && (!a.skipImageIndex || !isImageFile(e.relativePath))),
       remaining = new Set<string>(),
       changes: RecordChange[] = [];
     const existing = this.filesByAsset.get(a.id) || new Map<string, IndexedFile>();

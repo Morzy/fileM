@@ -2,8 +2,8 @@ import path from 'node:path';
 import { promises as fs, constants, createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
 import * as dataStore from './storage';
-import { filename, metadata, positiveId } from './validation';
-import { type Asset, type AssetInput, type Category, type FileTask, type Identity, type Library, type Metadata, type PreparedImport, type AppSnapshot, type IndexedFile } from './storage-types';
+import { filename, metadata, positiveId, object } from './validation';
+import { type Asset, type AssetInput, type Category, type FileTask, type Identity, type Library, type Metadata, type PreparedImport, type AppSnapshot, type IndexedFile, type ImportOptions } from './storage-types';
 import { DirectoryTransfer, scanDirectoryAsset } from './directory-transfer';
 const ignored = new Set(['.DS_Store', 'desktop.ini', 'Thumbs.db']);
 const terminal = new Set(['done', 'failed', 'cancelled']);
@@ -357,12 +357,14 @@ export class LibraryService {
     }
     return hash.digest('hex');
   }
-  async importFile(libraryId: number, source: string, categoryId: number, value: Metadata, taskId = randomUUID()): Promise<Asset> {
+  async importFile(libraryId: number, source: string, categoryId: number, value: Metadata, taskId = randomUUID(), options: ImportOptions = {}): Promise<Asset> {
+    if (!object(options) || options.skipImageIndex !== undefined && typeof options.skipImageIndex !== 'boolean') throw new Error('图片索引选项必须是布尔值');
     return this.exclusive(async () => {
       this.activeId = taskId;
       const p = (await this.prepare(libraryId, [source]))[0];
       if (p.existing) return p.existing;
-      return this.transfer('import', libraryId, p.source, categoryId, p.fileName, metadata(value), undefined, taskId);
+      if (p.kind !== 'directory' && options.skipImageIndex) throw new Error('跳过图片索引仅适用于文件夹导入');
+      return this.transfer('import', libraryId, p.source, categoryId, p.fileName, metadata(value), undefined, taskId, options);
     });
   }
   async relocate(id: number, categoryId: number, newName: string, taskId = randomUUID()): Promise<Asset> {
@@ -374,7 +376,7 @@ export class LibraryService {
       return this.transfer(categoryId === a.categoryId ? 'rename' : 'move', a.libraryId, source, categoryId, newName, metadata(a), a, taskId);
     });
   }
-  private async transfer(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, previous?: Asset, taskId = randomUUID()): Promise<Asset> {
+  private async transfer(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, previous?: Asset, taskId = randomUUID(), options: ImportOptions = {}): Promise<Asset> {
     if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error('无效的任务 ID');
     if ((await dataStore.request<FileTask[]>({
       operation: 'tasks'
@@ -394,6 +396,7 @@ export class LibraryService {
     const asset: AssetInput = {
       ...m,
       kind: assetKind,
+      skipImageIndex: assetKind === 'directory' ? previous?.skipImageIndex ?? options.skipImageIndex ?? false : undefined,
       libraryId,
       categoryId,
       relativePath: c.name + '/' + name,

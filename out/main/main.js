@@ -704,12 +704,14 @@ class LibraryService {
     }
     return hash.digest("hex");
   }
-  async importFile(libraryId, source, categoryId, value, taskId = node_crypto.randomUUID()) {
+  async importFile(libraryId, source, categoryId, value, taskId = node_crypto.randomUUID(), options = {}) {
+    if (!validation.object(options) || options.skipImageIndex !== void 0 && typeof options.skipImageIndex !== "boolean") throw new Error("图片索引选项必须是布尔值");
     return this.exclusive(async () => {
       this.activeId = taskId;
       const p = (await this.prepare(libraryId, [source]))[0];
       if (p.existing) return p.existing;
-      return this.transfer("import", libraryId, p.source, categoryId, p.fileName, validation.metadata(value), void 0, taskId);
+      if (p.kind !== "directory" && options.skipImageIndex) throw new Error("跳过图片索引仅适用于文件夹导入");
+      return this.transfer("import", libraryId, p.source, categoryId, p.fileName, validation.metadata(value), void 0, taskId, options);
     });
   }
   async relocate(id, categoryId, newName, taskId = node_crypto.randomUUID()) {
@@ -721,7 +723,7 @@ class LibraryService {
       return this.transfer(categoryId === a.categoryId ? "rename" : "move", a.libraryId, source, categoryId, newName, validation.metadata(a), a, taskId);
     });
   }
-  async transfer(kind, libraryId, source, categoryId, name, m, previous, taskId = node_crypto.randomUUID()) {
+  async transfer(kind, libraryId, source, categoryId, name, m, previous, taskId = node_crypto.randomUUID(), options = {}) {
     if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error("无效的任务 ID");
     if ((await request({
       operation: "tasks"
@@ -741,6 +743,7 @@ class LibraryService {
     const asset = {
       ...m,
       kind: assetKind,
+      skipImageIndex: assetKind === "directory" ? previous?.skipImageIndex ?? options.skipImageIndex ?? false : void 0,
       libraryId,
       categoryId,
       relativePath: c.name + "/" + name,
@@ -1456,7 +1459,7 @@ handle("dialog:files", async () => {
   return result.canceled ? [] : result.filePaths;
 });
 handle("import:prepare", (id, paths) => service.prepare(id, paths));
-handle("import:commit", (taskId, id, source, categoryId, metadata) => service.importFile(id, source, categoryId, metadata, taskId));
+handle("import:commit", (taskId, id, source, categoryId, metadata, options) => service.importFile(id, source, categoryId, metadata, taskId, options));
 handle("task:retry", (id) => service.recover(id));
 handle("asset:search", (query) => {
   if (!validation.object(query)) throw new Error("搜索参数无效");

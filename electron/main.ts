@@ -117,7 +117,7 @@ handle('dialog:files', async () => {
   return result.canceled ? [] : result.filePaths;
 });
 handle('import:prepare', (id, paths) => service.prepare(id, paths));
-handle('import:commit', (taskId, id, source, categoryId, metadata) => service.importFile(id, source, categoryId, metadata, taskId));
+handle('import:commit', (taskId, id, source, categoryId, metadata, options) => service.importFile(id, source, categoryId, metadata, taskId, options));
 handle('task:retry', id => service.recover(id));
 handle('asset:search', (query: SearchQuery) => {
   if (!object(query)) throw new Error('搜索参数无效');

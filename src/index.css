@@ -143,3 +143,5 @@ tr.selected td { background:#eef4ff; }
 .indexed-file-row code { margin-top:5px; }
 .indexed-file-row .row { flex-shrink:0; }
 .indexed-file-row button { font-size:12px; }
+.folder-index-option { margin:14px 0; }
+.index-toggle[aria-checked="true"] { background:#eef4ff; color:#2453bf; border-color:#8faee9; }
