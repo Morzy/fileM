@@ -7136,10 +7136,11 @@ function MetadataEditor({
 function IndexedFilesPanel({
   asset,
   initialTerm,
+  initialRegex = false,
   busy,
   onClose
 }) {
-  const [term, setTerm] = reactExports.useState(initialTerm), [offset, setOffset] = reactExports.useState(0), [page, setPage] = reactExports.useState({
+  const [term, setTerm] = reactExports.useState(initialTerm), [regex, setRegex] = reactExports.useState(initialRegex), [offset, setOffset] = reactExports.useState(0), [page, setPage] = reactExports.useState({
     rows: [],
     total: 0
   }), [loading, setLoading] = reactExports.useState(false), [error, setError] = reactExports.useState("");
@@ -7148,7 +7149,7 @@ function IndexedFilesPanel({
     setLoading(true);
     setError("");
     const timer = setTimeout(() => {
-      void window.electronAPI.indexedFiles(asset.id, term, 50, offset).then((page2) => {
+      void window.electronAPI.indexedFiles(asset.id, term, 50, offset, regex).then((page2) => {
         if (!cancelled) setPage(page2);
       }).catch((e) => {
         if (!cancelled) setError(e.message);
@@ -7160,7 +7161,7 @@ function IndexedFilesPanel({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [asset.id, term, offset]);
+  }, [asset.id, term, offset, regex]);
   async function open(file, locate = false) {
     setError("");
     try {
@@ -7187,6 +7188,13 @@ function IndexedFilesPanel({
       setTerm(e.target.value);
       setOffset(0);
     } }),
+    /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "checkbox", children: [
+      /* @__PURE__ */ jsxRuntimeExports.jsx("input", { type: "checkbox", checked: regex, onChange: (e) => {
+        setRegex(e.target.checked);
+        setOffset(0);
+      } }),
+      "正则搜索"
+    ] }),
     /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "hint", children: "文件夹信息统一管理。内部文件支持系统打开和定位；在资源管理器修改后，可通过详情页“更新内部文件索引”刷新。" }),
     error && /* @__PURE__ */ jsxRuntimeExports.jsx("p", { className: "error", role: "alert", children: error }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "indexed-file-list", children: [
@@ -7248,8 +7256,8 @@ function SettingsPage({
     /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "设置" }),
     /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "card", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("h3", { children: "本地数据" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "SQLite 保存所有资料库的记录，文件保存在各自的资料库目录中。" }),
-      /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: snapshot.storage.dbPath }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "资料信息以 JSONL 文本保存在本机，实际文件保存在各自的资料库目录中。" }),
+      /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: snapshot.storage.dataPath }),
       /* @__PURE__ */ jsxRuntimeExports.jsxs("p", { children: [
         snapshot.storage.totalRecords.toLocaleString(),
         " 个文件 · ",
@@ -7317,7 +7325,7 @@ const stateNames = {
 const sizeText = (n2) => n2 >= 1024 ** 3 ? (n2 / 1024 ** 3).toFixed(2) + " GB" : n2 >= 1024 ** 2 ? (n2 / 1024 ** 2).toFixed(1) + " MB" : n2 >= 1024 ? (n2 / 1024).toFixed(1) + " KB" : n2 + " B";
 function App() {
   const [snapshot, setSnapshot] = reactExports.useState(null), [page, setPage] = reactExports.useState("library"), [error, setError] = reactExports.useState(""), [working, setWorking] = reactExports.useState(false);
-  const [term, setTerm] = reactExports.useState(""), [scope, setScope] = reactExports.useState("all"), [category, setCategory] = reactExports.useState(""), [company, setCompany] = reactExports.useState(""), [companies, setCompanies] = reactExports.useState([]), [offset, setOffset] = reactExports.useState(0), [includeDeleted, setIncludeDeleted] = reactExports.useState(false);
+  const [term, setTerm] = reactExports.useState(""), [scope, setScope] = reactExports.useState("all"), [category, setCategory] = reactExports.useState(""), [company, setCompany] = reactExports.useState(""), [companies, setCompanies] = reactExports.useState([]), [offset, setOffset] = reactExports.useState(0), [includeDeleted, setIncludeDeleted] = reactExports.useState(false), [regex, setRegex] = reactExports.useState(false);
   const [results, setResults] = reactExports.useState({
     rows: [],
     total: 0
@@ -7330,6 +7338,7 @@ function App() {
   const [createOpen, setCreateOpen] = reactExports.useState(false), [root, setRoot] = reactExports.useState(""), [libraryName, setLibraryName] = reactExports.useState(""), [categoryOpen, setCategoryOpen] = reactExports.useState(false), [categoryName, setCategoryName] = reactExports.useState(""), [newCategoryLibrary, setNewCategoryLibrary] = reactExports.useState(0);
   const [context, setContext] = reactExports.useState(null), [dragging, setDragging] = reactExports.useState(false);
   const [filesPanel, setFilesPanel] = reactExports.useState(null);
+  const searchError = reactExports.useRef("");
   const searchVersion = reactExports.useRef(0), selectionVersion = reactExports.useRef(0);
   const busy = working || !!snapshot?.busy;
   const refresh = reactExports.useCallback(async () => {
@@ -7371,12 +7380,21 @@ function App() {
         company,
         limit: 50,
         offset,
-        includeDeleted
+        includeDeleted,
+        regex
       }).then((r2) => {
-        if (version === searchVersion.current) setResults(r2);
+        if (version === searchVersion.current) {
+          setResults(r2);
+          const previous = searchError.current;
+          searchError.current = "";
+          setError((current) => current === previous ? "" : current);
+        }
       });
       void request.catch((e) => {
-        if (version === searchVersion.current) setError(e.message);
+        if (version === searchVersion.current) {
+          searchError.current = e.message;
+          setError(e.message);
+        }
       }).finally(() => {
         if (version === searchVersion.current) setLoading(false);
       });
@@ -7385,7 +7403,7 @@ function App() {
       clearTimeout(timer);
       searchVersion.current++;
     };
-  }, [term, scope, category, company, offset, includeDeleted, page, revision, snapshot?.storage.ready]);
+  }, [term, scope, category, company, offset, includeDeleted, regex, page, revision, snapshot?.storage.ready]);
   async function run(work) {
     setWorking(true);
     setError("");
@@ -7626,7 +7644,7 @@ function App() {
       !snapshot ? /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "empty", children: "正在读取本地资料库…" }) : !snapshot.storage.ready || snapshot.error ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "empty", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "本地数据不可用" }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: snapshot.error || snapshot.storage.error }),
-        /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: snapshot.storage.dbPath }),
+        /* @__PURE__ */ jsxRuntimeExports.jsx("code", { children: snapshot.storage.dataPath }),
         /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => void refresh(), children: "重新检查" })
       ] }) : !snapshot.libraries.length && page !== "legacy" && page !== "settings" ? /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "empty", children: [
         /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "empty-icon", children: "＋" }),
@@ -7660,6 +7678,13 @@ function App() {
                 setOffset(0);
               } }),
               "含已删除"
+            ] }),
+            /* @__PURE__ */ jsxRuntimeExports.jsxs("label", { className: "checkbox", children: [
+              /* @__PURE__ */ jsxRuntimeExports.jsx("input", { "aria-label": "正则搜索", type: "checkbox", checked: regex, onChange: (e) => {
+                setRegex(e.target.checked);
+                setOffset(0);
+              } }),
+              "正则"
             ] })
           ] })
         ] }),
@@ -7719,7 +7744,8 @@ function App() {
                         e.stopPropagation();
                         setFilesPanel({
                           asset: a,
-                          term
+                          term,
+                          regex
                         });
                       }, onDoubleClick: (e) => e.stopPropagation(), children: "查看命中文件" })
                     ] })
@@ -7791,7 +7817,8 @@ function App() {
               /* @__PURE__ */ jsxRuntimeExports.jsxs("div", { className: "row", children: [
                 /* @__PURE__ */ jsxRuntimeExports.jsx("button", { onClick: () => setFilesPanel({
                   asset: selected,
-                  term: selected.matchedFileCount ? term : ""
+                  term: selected.matchedFileCount ? term : "",
+                  regex
                 }), children: selected.matchedFileCount ? "全部命中文件（" + selected.matchedFileCount + "）" : "查看内部文件索引" }),
                 /* @__PURE__ */ jsxRuntimeExports.jsx("button", { disabled: busy || selected.state === "deleted", onClick: () => void run(async () => {
                   select(await window.electronAPI.refreshFolderIndex(selected.id));
@@ -7871,7 +7898,7 @@ function App() {
         setTimeout(() => document.querySelector(i === 2 ? ".file-controls input" : i === 4 ? ".file-controls select" : ".metadata-form input")?.focus(), 0);
       }
     }, children: label }, label)) }) }),
-    filesPanel && /* @__PURE__ */ jsxRuntimeExports.jsx(IndexedFilesPanel, { asset: filesPanel.asset, initialTerm: filesPanel.term, busy, onClose: () => setFilesPanel(null) }, filesPanel.asset.id),
+    filesPanel && /* @__PURE__ */ jsxRuntimeExports.jsx(IndexedFilesPanel, { asset: filesPanel.asset, initialTerm: filesPanel.term, initialRegex: filesPanel.regex, busy, onClose: () => setFilesPanel(null) }, filesPanel.asset.id),
     createOpen && /* @__PURE__ */ jsxRuntimeExports.jsx("div", { className: "modal-backdrop", children: /* @__PURE__ */ jsxRuntimeExports.jsxs("section", { className: "modal small", children: [
       /* @__PURE__ */ jsxRuntimeExports.jsx("h2", { children: "登记资料库" }),
       /* @__PURE__ */ jsxRuntimeExports.jsx("p", { children: "新资料库使用空目录。已登记的目录可直接重新打开。" }),

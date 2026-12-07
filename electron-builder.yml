@@ -8,9 +8,8 @@ win:
     - target: portable
 asarUnpack:
   - out/main/**/*.js
-  - node_modules/better-sqlite3/**/*
-  - node_modules/bindings/**/*
-  - node_modules/file-uri-to-path/**/*
+npmRebuild: false
+nodeGypRebuild: false
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true

@@ -43,7 +43,8 @@ export default function App() {
     [company, setCompany] = useState(''),
     [companies, setCompanies] = useState<string[]>([]),
     [offset, setOffset] = useState(0),
-    [includeDeleted, setIncludeDeleted] = useState(false);
+    [includeDeleted, setIncludeDeleted] = useState(false),
+    [regex, setRegex] = useState(false);
   const [results, setResults] = useState<SearchPage>({
       rows: [],
       total: 0
@@ -81,7 +82,9 @@ export default function App() {
   const [filesPanel, setFilesPanel] = useState<{
     asset: Asset;
     term: string;
+    regex?: boolean;
   } | null>(null);
+  const searchError = useRef('');
   const searchVersion = useRef(0),
     selectionVersion = useRef(0);
   const busy = working || !!snapshot?.busy;
@@ -123,12 +126,21 @@ export default function App() {
         company,
         limit: 50,
         offset,
-        includeDeleted
+        includeDeleted,
+        regex
       }).then(r => {
-        if (version === searchVersion.current) setResults(r);
+        if (version === searchVersion.current) {
+          setResults(r);
+          const previous = searchError.current;
+          searchError.current = '';
+          setError(current => current === previous ? '' : current);
+        }
       });
       void request.catch(e => {
-        if (version === searchVersion.current) setError(e.message);
+        if (version === searchVersion.current) {
+          searchError.current = e.message;
+          setError(e.message);
+        }
       }).finally(() => {
         if (version === searchVersion.current) setLoading(false);
       });
@@ -137,7 +149,7 @@ export default function App() {
       clearTimeout(timer);
       searchVersion.current++;
     };
-  }, [term, scope, category, company, offset, includeDeleted, page, revision, snapshot?.storage.ready]);
+  }, [term, scope, category, company, offset, includeDeleted, regex, page, revision, snapshot?.storage.ready]);
   async function run(work: () => Promise<void>) {
     setWorking(true);
     setError('');
@@ -325,7 +337,7 @@ export default function App() {
             void window.electronAPI.selectFolder().then(p => p ? enqueue([p]) : undefined).catch(e => setError(e.message));
           }}>导入文件夹</button></div></header>
       {error && <div className="global-error" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={() => setError('')}>×</button></div>}
-      {!snapshot ? <div className="empty">正在读取本地资料库…</div> : !snapshot.storage.ready || snapshot.error ? <div className="empty"><h2>本地数据不可用</h2><p>{snapshot.error || snapshot.storage.error}</p><code>{snapshot.storage.dbPath}</code><button onClick={() => void refresh()}>重新检查</button></div> : !snapshot.libraries.length && page !== 'legacy' && page !== 'settings' ? <div className="empty"><div className="empty-icon">＋</div><h2>建立你的第一个资料库</h2><p>选择一个空目录，再导入文件并填写资料信息。</p><button className="primary" onClick={() => setCreateOpen(true)}>设置资料库根目录</button></div> : page === 'settings' ? <SettingsPage snapshot={snapshot} refresh={refresh} onError={setError} /> : <>
+      {!snapshot ? <div className="empty">正在读取本地资料库…</div> : !snapshot.storage.ready || snapshot.error ? <div className="empty"><h2>本地数据不可用</h2><p>{snapshot.error || snapshot.storage.error}</p><code>{snapshot.storage.dataPath}</code><button onClick={() => void refresh()}>重新检查</button></div> : !snapshot.libraries.length && page !== 'legacy' && page !== 'settings' ? <div className="empty"><div className="empty-icon">＋</div><h2>建立你的第一个资料库</h2><p>选择一个空目录，再导入文件并填写资料信息。</p><button className="primary" onClick={() => setCreateOpen(true)}>设置资料库根目录</button></div> : page === 'settings' ? <SettingsPage snapshot={snapshot} refresh={refresh} onError={setError} /> : <>
         <div className="search-toolbar"><input className="search-input" aria-label="搜索资料" placeholder="搜索文件名、标题、公司、标签或原文…" value={term} onChange={e => {
             setTerm(e.target.value);
             setOffset(0);
@@ -338,7 +350,10 @@ export default function App() {
             }}><option value="">全部公司</option>{companies.map(c => <option key={c} value={c}>{c}</option>)}</select><label className="checkbox"><input type="checkbox" checked={includeDeleted} onChange={e => {
                 setIncludeDeleted(e.target.checked);
                 setOffset(0);
-              }} />含已删除</label></>}</div>
+              }} />含已删除</label><label className="checkbox"><input aria-label="正则搜索" type="checkbox" checked={regex} onChange={e => {
+                setRegex(e.target.checked);
+                setOffset(0);
+              }} />正则</label></>}</div>
         <div className="content-split"><section className="results-pane"><div className="result-summary"><span>{loading ? '搜索中…' : total.toLocaleString() + ' 个结果'}{category && page === 'library' ? ' · ' + category : ''}</span><button onClick={() => {
                 setRevision(r => r + 1);
                 void refresh();
@@ -357,14 +372,16 @@ export default function App() {
                           e.stopPropagation();
                           setFilesPanel({
                             asset: a,
-                            term
+                            term,
+                            regex
                           });
                         }} onDoubleClick={e => e.stopPropagation()}>查看命中文件</button></div>}</td><td>{a.libraryName}<small>{a.categoryName}{snapshot.libraries.find(l => l.id === a.libraryId)?.available ? '' : ' · 库不可用'}</small></td><td>{a.company || '—'}</td><td>{sizeText(a.size)}<small className={a.state === 'active' ? '' : 'warning'}>{stateNames[a.state]}</small></td></tr>)}</tbody></table>{!loading && !total && <div className="empty compact"><h3>没有找到文件</h3><p>调整搜索条件，或拖拽文件到窗口开始导入。</p></div>}</div>
           <footer className="pagination"><span>{total ? offset + 1 : 0}–{Math.min(offset + 50, total)} / {total.toLocaleString()}</span><div className="row"><button disabled={offset === 0 || loading} onClick={() => setOffset(Math.max(0, offset - 50))}>上一页</button><button disabled={offset + 50 >= total || loading} onClick={() => setOffset(offset + 50)}>下一页</button></div></footer>
         </section>
         {page === 'library' && <aside className="detail-pane">{selected ? <><div className="detail-heading"><small>{selected.libraryName} / {selected.categoryName}</small><h2>{selected.title || selected.fileName}</h2><code>{selected.relativePath}</code><p>{selected.kind === 'directory' ? '文件夹 · ' : ''}{sizeText(selected.size)} · {stateNames[selected.state]}</p></div><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected)}>{selected.kind === 'directory' ? '打开文件夹' : '打开'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected, true)}>定位</button></div>{selected.kind === 'directory' && <section className="folder-index-controls">{!!selected.matchedFileCount && <><h3>命中的内部文件</h3>{selected.matchedFiles?.map(file => <div className="detail-file-match" key={file.id}><code>{file.relativePath}</code><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file)}>打开文件</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file, true)}>定位文件</button></div></div>)}</>}<div className="row"><button onClick={() => setFilesPanel({
                     asset: selected,
-                    term: selected.matchedFileCount ? term : ''
+                    term: selected.matchedFileCount ? term : '',
+                    regex
                   })}>{selected.matchedFileCount ? '全部命中文件（' + selected.matchedFileCount + '）' : '查看内部文件索引'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void run(async () => {
                     select(await window.electronAPI.refreshFolderIndex(selected.id));
                   })}>更新内部文件索引</button></div></section>}<MetadataEditor key={selected.id} draft={draft} onChange={update => setDraft(update)} fileName={selected.fileName} categories={categoriesFor(selected.libraryId)} disabled={busy} onCategory={name => {
@@ -396,7 +413,7 @@ export default function App() {
             setTimeout(() => document.querySelector<HTMLInputElement>(i === 2 ? '.file-controls input' : i === 4 ? '.file-controls select' : '.metadata-form input')?.focus(), 0);
           }
         }}>{label}</button>)}</div></div>}
-    {filesPanel && <IndexedFilesPanel key={filesPanel.asset.id} asset={filesPanel.asset} initialTerm={filesPanel.term} busy={busy} onClose={() => setFilesPanel(null)} />}
+    {filesPanel && <IndexedFilesPanel key={filesPanel.asset.id} asset={filesPanel.asset} initialTerm={filesPanel.term} initialRegex={filesPanel.regex} busy={busy} onClose={() => setFilesPanel(null)} />}
     {createOpen && <div className="modal-backdrop"><section className="modal small"><h2>登记资料库</h2><p>新资料库使用空目录。已登记的目录可直接重新打开。</p><label>根目录<div className="input-actions"><input value={root} onChange={e => setRoot(e.target.value)} placeholder="选择目录" /><button disabled={busy} onClick={() => {
               void window.electronAPI.selectFolder().then(p => {
                 if (p) setRoot(p);

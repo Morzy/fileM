@@ -69,6 +69,7 @@ export interface SearchQuery {
   limit?: number;
   offset?: number;
   includeDeleted?: boolean;
+  regex?: boolean;
 }
 export interface SearchPage {
   rows: SearchHit[];
@@ -133,7 +134,7 @@ export interface DirectoryEntry {
 }
 export interface StorageInfo {
   ready: boolean;
-  dbPath: string;
+  dataPath: string;
   totalRecords: number;
   legacyRecords: number;
   error?: string;
@@ -176,6 +177,7 @@ export type StorageCommand = {
   id: number;
 } | {
   operation: 'indexedFiles';
+  regex?: boolean;
   assetId: number;
   term: string;
   limit: number;

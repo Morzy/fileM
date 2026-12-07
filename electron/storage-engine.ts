@@ -1,0 +1,609 @@
+import path from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { JsonlStore, type RecordChange, type RecordType, type Counters } from './jsonl-store';
+import { metadata, filename, positiveId, object } from './validation';
+import { getWorkerPath } from './storage-path';
+import type { Asset, AssetInput, Category, DirectoryEntry, FileTask, IndexedFile, IndexedFilePage, LegacyRecord, Library, SearchHit, SearchPage, SearchQuery, StorageCommand, StorageInfo } from './storage-types';
+type StoredAsset = AssetInput & {
+  id: number;
+};
+type TaskEntry = {
+  taskId: string;
+  entry: DirectoryEntry;
+};
+type Fields = {
+  fields: string[];
+  text: string;
+};
+const terminal = new Set(['done', 'cancelled', 'failed']);
+const stages = new Set(['planned', 'target-created', 'ready', 'committed', 'pending-cleanup', 'done', 'failed', 'cancelled', 'needs-review']);
+const normalized = (p: string) => process.platform === 'win32' ? p.toLowerCase() : p;
+const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+const entryId = (taskId: string, relativePath: string) => JSON.stringify([taskId, relativePath]);
+function relativeFile(p: string): void {
+  if (typeof p !== 'string' || path.isAbsolute(p) || p.split('/').some(s => !s || s === '.' || s === '..' || s.includes('\0'))) throw new Error('无效的内部文件路径');
+}
+function validEntry(entry: DirectoryEntry): void {
+  relativeFile(entry.relativePath);
+  if (!['file', 'directory'].includes(entry.kind) || !object(entry.sourceIdentity) || !Number.isSafeInteger(entry.sourceIdentity.size) || entry.sourceIdentity.size < 0 || !Number.isFinite(entry.sourceIdentity.dev) || !Number.isFinite(entry.sourceIdentity.ino)) throw new Error('文件操作清单格式错误');
+  new Date(entry.sourceIdentity.mtimeMs).toISOString();
+}
+export class StorageEngine {
+  private assetFields = new Map<number, Fields>();
+  private fileFields = new Map<number, Fields>();
+  private filesByAsset = new Map<number, Map<string, IndexedFile>>();
+  private entriesByTask = new Map<string, Map<string, DirectoryEntry>>();
+  private assetPaths = new Map<string, number>();
+  private order: number[] | null = null;
+  constructor(readonly store: JsonlStore) {}
+  async load(): Promise<void> {
+    await this.store.load();
+    try {
+      this.validateState();
+      this.rebuild();
+    } catch (e) {
+      await this.store.close(false);
+      throw e;
+    }
+  }
+  private assetPath(libraryId: number, p: string): string {
+    return libraryId + ':' + normalized(p);
+  }
+  private rows<T>(type: RecordType): T[] {
+    return this.store.values<T>(type);
+  }
+  private checkAsset(a: StoredAsset): void {
+    positiveId(a.id);
+    positiveId(a.libraryId);
+    positiveId(a.categoryId);
+    metadata(a);
+    if (!['file', 'directory'].includes(a.kind) || !['active', 'pending-cleanup', 'missing', 'deleted'].includes(a.state) || !Number.isSafeInteger(a.size) || a.size < 0) throw new Error('资产类型、状态或大小无效');
+    const category = this.store.get<Category>('category', a.categoryId);
+    if (!this.store.get<Library>('library', a.libraryId) || !category || category.libraryId !== a.libraryId) throw new Error('分类不属于所属资料库');
+    if (a.relativePath !== category.name + '/' + filename(a.fileName) || typeof a.originalName !== 'string' || typeof a.sourcePath !== 'string') throw new Error('资产路径格式错误');
+    if (!Number.isFinite(Date.parse(a.importedAt)) || !Number.isFinite(Date.parse(a.modifiedAt))) throw new Error('资产时间无效');
+  }
+  private checkTask(task: FileTask): void {
+    if (typeof task.id !== 'string' || !['import', 'rename', 'move', 'delete'].includes(task.kind) || !stages.has(task.stage) || !object(task.asset) || typeof task.source !== 'string' || typeof task.target !== 'string') throw new Error('文件任务格式错误');
+    positiveId(task.libraryId);
+    if (!this.store.get<Library>('library', task.libraryId)) throw new Error('文件任务所属资料库不存在');
+  }
+  private validateState(): void {
+    for (const type of ['library', 'category', 'asset', 'file', 'legacy'] as const) for (const [id, value] of this.store.records.get(type)!) {
+      if (!object(value) || value.id !== Number(id) || Number(id) > this.store.counters[type]) throw new Error(type + ' 记录 ID 与计数器不一致');
+    }
+    const roots = new Set<string>();
+    for (const l of this.rows<Library>('library')) {
+      if (typeof l.root !== 'string' || !path.isAbsolute(l.root) || typeof l.name !== 'string' || roots.has(normalized(l.root))) throw new Error('资料库记录无效或重复');
+      roots.add(normalized(l.root));
+    }
+    const categoryKeys = new Set<string>();
+    for (const c of this.rows<Category>('category')) {
+      filename(c.name);
+      const key = c.libraryId + ':' + c.name.toLowerCase();
+      if (!this.store.get('library', c.libraryId) || categoryKeys.has(key)) throw new Error('分类记录无效或重复');
+      categoryKeys.add(key);
+    }
+    const paths = new Set<string>();
+    for (const a of this.rows<StoredAsset>('asset')) {
+      this.checkAsset(a);
+      const key = this.assetPath(a.libraryId, a.relativePath);
+      if (a.state !== 'deleted') {
+        if (paths.has(key)) throw new Error('资产路径重复');
+        paths.add(key);
+      }
+    }
+    const children = new Set<string>();
+    for (const f of this.rows<IndexedFile>('file')) {
+      relativeFile(f.relativePath);
+      const a = this.store.get<StoredAsset>('asset', f.assetId),
+        key = f.assetId + ':' + f.relativePath;
+      if (!a || a.kind !== 'directory' || children.has(key) || f.fileName !== f.relativePath.split('/').at(-1) || !Number.isSafeInteger(f.size) || f.size < 0 || !Number.isFinite(Date.parse(f.modifiedAt))) throw new Error('内部文件索引无效');
+      children.add(key);
+    }
+    for (const [id, value] of this.store.records.get('task')!) {
+      const task = value as FileTask;
+      if (task.id !== id) throw new Error('任务 ID 不一致');
+      this.checkTask(task);
+    }
+    for (const [id, value] of this.store.records.get('task-entry')!) {
+      const item = value as TaskEntry;
+      if (!item.entry || !this.store.get('task', item.taskId) || entryId(item.taskId, item.entry.relativePath) !== id) throw new Error('操作清单所属任务无效');
+      validEntry(item.entry);
+    }
+  }
+  private fields(values: string[]): Fields {
+    return {
+      fields: values,
+      text: values.join('\n').toLowerCase()
+    };
+  }
+  private parentFields(a: StoredAsset): Fields {
+    const l = this.store.get<Library>('library', a.libraryId)!;
+    return this.fields([a.fileName, a.relativePath, path.join(l.root, ...a.relativePath.split('/')), a.title, a.company, ...a.tags, a.description, a.rawText, JSON.stringify(a.extra)]);
+  }
+  private childFields(f: IndexedFile): Fields {
+    const a = this.store.get<StoredAsset>('asset', f.assetId)!,
+      l = this.store.get<Library>('library', a.libraryId)!;
+    return this.fields([f.fileName, f.relativePath, path.join(l.root, ...a.relativePath.split('/'), ...f.relativePath.split('/'))]);
+  }
+  private rebuild(): void {
+    this.assetFields.clear();
+    this.fileFields.clear();
+    this.filesByAsset.clear();
+    this.entriesByTask.clear();
+    this.assetPaths.clear();
+    this.order = null;
+    for (const a of this.rows<StoredAsset>('asset')) {
+      this.assetFields.set(a.id, this.parentFields(a));
+      if (a.state !== 'deleted') this.assetPaths.set(this.assetPath(a.libraryId, a.relativePath), a.id);
+    }
+    for (const f of this.rows<IndexedFile>('file')) {
+      this.fileFields.set(f.id, this.childFields(f));
+      const files = this.filesByAsset.get(f.assetId) || new Map();
+      files.set(f.relativePath, f);
+      this.filesByAsset.set(f.assetId, files);
+    }
+    for (const item of this.rows<TaskEntry>('task-entry')) {
+      const entries = this.entriesByTask.get(item.taskId) || new Map();
+      entries.set(item.entry.relativePath, item.entry);
+      this.entriesByTask.set(item.taskId, entries);
+    }
+  }
+  private async persist(changes: RecordChange[], counters: Counters = this.store.counters): Promise<void> {
+    const oldAssets = new Map<number, StoredAsset>(),
+      oldFiles = new Map<number, IndexedFile>();
+    for (const c of changes) {
+      if (c.type === 'asset') {
+        const a = this.store.get<StoredAsset>('asset', c.id);
+        if (a) oldAssets.set(a.id, a);
+      }
+      if (c.type === 'file') {
+        const f = this.store.get<IndexedFile>('file', c.id);
+        if (f) oldFiles.set(f.id, f);
+      }
+    }
+    await this.store.commit(changes, counters);
+    for (const a of oldAssets.values()) if (a.state !== 'deleted') this.assetPaths.delete(this.assetPath(a.libraryId, a.relativePath));
+    for (const f of oldFiles.values()) {
+      this.fileFields.delete(f.id);
+      this.filesByAsset.get(f.assetId)?.delete(f.relativePath);
+    }
+    for (const c of changes) {
+      if (c.type === 'asset') {
+        this.order = null;
+        const a = this.store.get<StoredAsset>('asset', c.id);
+        if (a) {
+          this.assetFields.set(a.id, this.parentFields(a));
+          if (a.state !== 'deleted') this.assetPaths.set(this.assetPath(a.libraryId, a.relativePath), a.id);
+          for (const file of this.filesByAsset.get(a.id)?.values() || []) this.fileFields.set(file.id, this.childFields(file));
+        } else this.assetFields.delete(Number(c.id));
+      }
+      if (c.type === 'file' && !c.delete) {
+        const f = c.data as IndexedFile;
+        this.fileFields.set(f.id, this.childFields(f));
+        const files = this.filesByAsset.get(f.assetId) || new Map();
+        files.set(f.relativePath, f);
+        this.filesByAsset.set(f.assetId, files);
+      }
+      if (c.type === 'task-entry' && !c.delete) {
+        const item = c.data as TaskEntry,
+          entries = this.entriesByTask.get(item.taskId) || new Map();
+        entries.set(item.entry.relativePath, item.entry);
+        this.entriesByTask.set(item.taskId, entries);
+      }
+    }
+  }
+  private asset(id: number): Asset | undefined {
+    const a = this.store.get<StoredAsset>('asset', id);
+    if (!a) return undefined;
+    const l = this.store.get<Library>('library', a.libraryId)!,
+      c = this.store.get<Category>('category', a.categoryId)!;
+    return {
+      ...a,
+      libraryName: l.name,
+      root: l.root,
+      categoryName: c.name
+    };
+  }
+  private taskChange(task: FileTask): RecordChange {
+    this.checkTask(task);
+    return {
+      type: 'task',
+      id: task.id,
+      data: {
+        ...task,
+        entries: undefined
+      }
+    };
+  }
+  private fileChanges(a: StoredAsset, entries: DirectoryEntry[], counters: Counters): RecordChange[] {
+    if (a.kind !== 'directory') throw new Error('只能为文件夹建立内部文件索引');
+    const files = entries.filter(e => e.kind === 'file'),
+      remaining = new Set<string>(),
+      changes: RecordChange[] = [];
+    const existing = this.filesByAsset.get(a.id) || new Map<string, IndexedFile>();
+    for (const e of files) {
+      validEntry(e);
+      if (remaining.has(e.relativePath)) throw new Error('内部文件路径重复');
+      remaining.add(e.relativePath);
+    }
+    for (const f of existing.values()) if (!remaining.has(f.relativePath)) changes.push({
+      type: 'file',
+      id: f.id,
+      delete: true
+    });
+    for (const e of files) {
+      const f: IndexedFile = {
+        id: existing.get(e.relativePath)?.id || ++counters.file,
+        assetId: a.id,
+        relativePath: e.relativePath,
+        fileName: e.relativePath.split('/').at(-1)!,
+        size: e.sourceIdentity.size,
+        modifiedAt: new Date(e.sourceIdentity.mtimeMs).toISOString()
+      };
+      changes.push({
+        type: 'file',
+        id: f.id,
+        data: f
+      });
+    }
+    return changes;
+  }
+  private recent(): number[] {
+    return this.order ||= this.rows<StoredAsset>('asset').sort((a, b) => compare(b.importedAt, a.importedAt) || b.id - a.id).map(a => a.id);
+  }
+  private async regexMatches(pattern: string, rows: {
+    id: number;
+    fields: string[];
+  }[]): Promise<Set<number>> {
+    if (pattern.length > 1000) throw new Error('正则表达式最多 1000 个字符');
+    try {
+      new RegExp(pattern, 'iu');
+    } catch (e) {
+      throw new Error('正则表达式无效：' + (e as Error).message);
+    }
+    const worker = new Worker(getWorkerPath(__dirname, 'regex-worker.js'), {
+      workerData: {
+        pattern,
+        rows
+      }
+    });
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        void worker.terminate();
+        reject(new Error('正则搜索超时，请简化表达式'));
+      }, 5000);
+      worker.once('message', (message: {
+        ids?: number[];
+        error?: string;
+      }) => {
+        clearTimeout(timer);
+        void worker.terminate();
+        if (message.error) reject(new Error(message.error));else resolve(new Set(message.ids));
+      });
+      worker.once('error', e => {
+        clearTimeout(timer);
+        reject(e);
+      });
+      worker.once('exit', code => {
+        if (code !== 0) {
+          clearTimeout(timer);
+          reject(new Error('正则搜索进程已退出'));
+        }
+      });
+    });
+  }
+  private async matching(term: string, regex: boolean, ids: Set<number>): Promise<{
+    parents: Set<number>;
+    files: Set<number>;
+  }> {
+    if (!term) return {
+      parents: ids,
+      files: new Set()
+    };
+    if (regex) {
+      const parentRows = Array.from(ids, id => ({
+        id,
+        fields: this.assetFields.get(id)!.fields
+      }));
+      const fileRows = this.rows<IndexedFile>('file').filter(f => ids.has(f.assetId)).map(f => ({
+        id: f.id,
+        fields: this.fileFields.get(f.id)!.fields
+      }));
+      // Dedicated bounded workers keep a pathological expression out of the durable writer.
+      const [parents, files] = await Promise.all([this.regexMatches(term, parentRows), this.regexMatches(term, fileRows)]);
+      return {
+        parents,
+        files
+      };
+    }
+    const lower = term.toLowerCase(),
+      parents = new Set<number>(),
+      files = new Set<number>();
+    for (const id of ids) if (this.assetFields.get(id)!.text.includes(lower)) parents.add(id);
+    for (const f of this.rows<IndexedFile>('file')) if (ids.has(f.assetId) && this.fileFields.get(f.id)!.text.includes(lower)) files.add(f.id);
+    return {
+      parents,
+      files
+    };
+  }
+  private async search(q: SearchQuery): Promise<SearchPage> {
+    const eligible = new Set<number>();
+    for (const id of this.recent()) {
+      const a = this.store.get<StoredAsset>('asset', id)!;
+      if (!q.includeDeleted && a.state === 'deleted' || q.libraryId && a.libraryId !== q.libraryId || q.company && a.company !== q.company || q.category && this.store.get<Category>('category', a.categoryId)!.name.toLowerCase() !== q.category.toLowerCase()) continue;
+      eligible.add(id);
+    }
+    const {
+      parents,
+      files
+    } = await this.matching((q.term || '').trim(), !!q.regex, eligible);
+    const hits = new Set(parents);
+    for (const id of files) hits.add(this.store.get<IndexedFile>('file', id)!.assetId);
+    const ids = this.recent().filter(id => hits.has(id)),
+      offset = Math.max(0, q.offset || 0),
+      limit = Math.max(1, Math.min(200, q.limit || 50));
+    const rows = ids.slice(offset, offset + limit).map(id => this.asset(id)!) as SearchHit[];
+    if (q.term) for (const a of rows) if (a.kind === 'directory') {
+      const matches = Array.from(this.filesByAsset.get(a.id)?.values() || []).filter(f => files.has(f.id)).sort((a, b) => compare(a.fileName, b.fileName) || compare(a.relativePath, b.relativePath) || a.id - b.id);
+      a.matchedFileCount = matches.length;
+      a.matchedFiles = matches.slice(0, 5);
+    }
+    return {
+      rows,
+      total: ids.length
+    };
+  }
+  private async indexedFiles(assetId: number, term: string, limit: number, offset: number, regex = false): Promise<IndexedFilePage> {
+    let files = Array.from(this.filesByAsset.get(assetId)?.values() || []);
+    if (term) {
+      if (regex) {
+        const matched = await this.regexMatches(term, files.map(f => ({
+          id: f.id,
+          fields: this.fileFields.get(f.id)!.fields
+        })));
+        files = files.filter(f => matched.has(f.id));
+      } else files = files.filter(f => this.fileFields.get(f.id)!.text.includes(term.toLowerCase()));
+    }
+    files.sort((a, b) => compare(a.fileName, b.fileName) || compare(a.relativePath, b.relativePath) || a.id - b.id);
+    return {
+      rows: files.slice(Math.max(0, offset), Math.max(0, offset) + Math.min(200, Math.max(1, limit))),
+      total: files.length
+    };
+  }
+  async command(r: StorageCommand): Promise<unknown> {
+    if (r.operation === 'close') {
+      await this.store.close();
+      return;
+    }
+    this.store.assertHealthy();
+    const counters = {
+      ...this.store.counters
+    };
+    switch (r.operation) {
+      case 'libraries':
+        return this.rows<Library>('library').sort((a, b) => a.id - b.id);
+      case 'createLibrary':
+        {
+          if (this.rows<Library>('library').some(l => normalized(l.root) === normalized(r.root))) throw new Error('资料库已存在');
+          const l: Library = {
+            id: ++counters.library,
+            name: r.name,
+            root: r.root,
+            createdAt: new Date().toISOString()
+          };
+          const changes: RecordChange[] = [{
+            type: 'library',
+            id: l.id,
+            data: l
+          }];
+          for (const name of ['视频', '漫画', '游戏', '文档', '其他']) {
+            const c: Category = {
+              id: ++counters.category,
+              libraryId: l.id,
+              name
+            };
+            changes.push({
+              type: 'category',
+              id: c.id,
+              data: c
+            });
+          }
+          await this.persist(changes, counters);
+          return l;
+        }
+      case 'categories':
+        return this.rows<Category>('category').filter(c => !r.libraryId || c.libraryId === r.libraryId).sort((a, b) => a.id - b.id);
+      case 'addCategory':
+        {
+          const name = filename(r.name);
+          if (!this.store.get('library', r.libraryId)) throw new Error('资料库不存在');
+          if (this.rows<Category>('category').some(c => c.libraryId === r.libraryId && c.name.toLowerCase() === name.toLowerCase())) throw new Error('分类已存在');
+          const c: Category = {
+            id: ++counters.category,
+            libraryId: r.libraryId,
+            name
+          };
+          await this.persist([{
+            type: 'category',
+            id: c.id,
+            data: c
+          }], counters);
+          return c;
+        }
+      case 'asset':
+        return this.asset(r.id);
+      case 'assetByPath':
+        return this.asset(this.assetPaths.get(this.assetPath(r.libraryId, r.relativePath)) || 0);
+      case 'assetContainingPath':
+        {
+          const parts = r.relativePath.split('/');
+          while (parts.length >= 2) {
+            const id = this.assetPaths.get(this.assetPath(r.libraryId, parts.join('/'))),
+              a = id ? this.asset(id) : undefined;
+            if (a && (parts.length === r.relativePath.split('/').length || a.kind === 'directory')) return a;
+            parts.pop();
+          }
+          return undefined;
+        }
+      case 'assetsUnderPath':
+        return this.rows<StoredAsset>('asset').filter(a => a.libraryId === r.libraryId && a.state !== 'deleted' && normalized(a.relativePath).startsWith(normalized(r.relativePath) + '/')).length;
+      case 'search':
+        return this.search(r.query);
+      case 'companies':
+        return [...new Set(this.rows<StoredAsset>('asset').filter(a => a.state !== 'deleted' && a.company).map(a => a.company))].sort(compare);
+      case 'indexedFile':
+        return this.store.get<IndexedFile>('file', r.id);
+      case 'indexedFiles':
+        return this.indexedFiles(r.assetId, r.term, r.limit, r.offset, r.regex);
+      case 'indexDirectory':
+        {
+          const a = this.store.get<StoredAsset>('asset', r.assetId);
+          if (!a) throw new Error('资产不存在');
+          const changes = this.fileChanges(a, r.entries, counters),
+            updated = {
+              ...a,
+              size: r.entries.filter(e => e.kind === 'file').reduce((n, e) => n + e.sourceIdentity.size, 0),
+              modifiedAt: r.modifiedAt
+            };
+          this.checkAsset(updated);
+          changes.push({
+            type: 'asset',
+            id: a.id,
+            data: updated
+          });
+          await this.persist(changes, counters);
+          return this.asset(a.id);
+        }
+      case 'edit':
+        {
+          const a = this.store.get<StoredAsset>('asset', r.id);
+          if (!a) throw new Error('资产不存在');
+          const updated = {
+            ...a,
+            ...metadata(r.metadata)
+          };
+          await this.persist([{
+            type: 'asset',
+            id: a.id,
+            data: updated
+          }]);
+          return this.asset(a.id);
+        }
+      case 'state':
+        {
+          const a = this.store.get<StoredAsset>('asset', r.id);
+          if (!a) throw new Error('资产不存在');
+          const updated = {
+            ...a,
+            state: r.state
+          };
+          this.checkAsset(updated);
+          await this.persist([{
+            type: 'asset',
+            id: a.id,
+            data: updated
+          }]);
+          return;
+        }
+      case 'taskSave':
+        await this.persist([this.taskChange(r.task)]);
+        return;
+      case 'taskBegin':
+        {
+          if (this.store.get('task', r.task.id)) throw new Error('任务 ID 已存在');
+          const changes = [this.taskChange(r.task)],
+            seen = new Set<string>();
+          for (const entry of r.task.entries || []) {
+            validEntry(entry);
+            if (seen.has(entry.relativePath)) throw new Error('操作清单路径重复');
+            seen.add(entry.relativePath);
+            changes.push({
+              type: 'task-entry',
+              id: entryId(r.task.id, entry.relativePath),
+              data: {
+                taskId: r.task.id,
+                entry
+              }
+            });
+          }
+          await this.persist(changes);
+          return;
+        }
+      case 'taskEntrySave':
+        {
+          if (!this.store.get('task', r.taskId)) throw new Error('操作清单所属任务不存在');
+          validEntry(r.entry);
+          await this.persist([{
+            type: 'task-entry',
+            id: entryId(r.taskId, r.entry.relativePath),
+            data: {
+              taskId: r.taskId,
+              entry: r.entry
+            }
+          }]);
+          return;
+        }
+      case 'taskDetail':
+        {
+          const t = this.store.get<FileTask>('task', r.id);
+          if (!t) return undefined;
+          return {
+            ...t,
+            asset: {
+              ...t.asset,
+              kind: t.asset.kind || 'file'
+            },
+            ...(t.asset.kind === 'directory' && t.kind !== 'delete' ? {
+              entries: Array.from(this.entriesByTask.get(t.id)?.values() || [])
+            } : {})
+          };
+        }
+      case 'tasks':
+        return this.rows<FileTask>('task').filter(t => !terminal.has(t.stage));
+      case 'commit':
+        {
+          const task = r.task,
+            id = task.assetId || ++counters.asset,
+            a: StoredAsset = {
+              ...task.asset,
+              ...metadata(task.asset),
+              id,
+              kind: task.asset.kind || 'file'
+            };
+          this.checkAsset(a);
+          if (task.assetId && this.store.get<StoredAsset>('asset', id)?.libraryId !== task.libraryId) throw new Error('资产不存在');
+          const collision = this.assetPaths.get(this.assetPath(a.libraryId, a.relativePath));
+          if (a.state !== 'deleted' && collision && collision !== id) throw new Error('目标路径已有资产，禁止覆盖');
+          const changes: RecordChange[] = [{
+            type: 'asset',
+            id,
+            data: a
+          }, this.taskChange({
+            ...task,
+            assetId: id,
+            stage: 'committed'
+          })];
+          if (a.kind === 'directory' && task.kind !== 'delete') changes.push(...this.fileChanges(a, Array.from(this.entriesByTask.get(task.id)?.values() || []), counters));
+          await this.persist(changes, counters);
+          return this.asset(id);
+        }
+      case 'legacy':
+        {
+          const rows = this.rows<LegacyRecord>('legacy').filter(a => (a.fileName + '\n' + a.filePath).toLowerCase().includes(r.term.toLowerCase())).sort((a, b) => b.id - a.id);
+          return {
+            rows: rows.slice(r.offset, r.offset + Math.min(200, r.limit)),
+            total: rows.length
+          };
+        }
+      case 'info':
+        return {
+          ready: true,
+          dataPath: this.store.dataPath,
+          totalRecords: this.rows<StoredAsset>('asset').filter(a => a.state !== 'deleted').length,
+          legacyRecords: this.store.records.get('legacy')!.size
+        } satisfies StorageInfo;
+    }
+  }
+}

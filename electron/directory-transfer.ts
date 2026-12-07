@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { promises as fs, type Stats } from 'node:fs';
-import * as db from './db';
+import * as dataStore from './storage';
 import type { DirectoryEntry, FileTask, Identity } from './storage-types';
 const identity = (s: Identity): Identity => ({
   dev: s.dev,
@@ -57,7 +57,7 @@ export async function scanDirectoryAsset(root: string, check = () => {}): Promis
 export class DirectoryTransfer {
   constructor(private save: (task: FileTask, stage?: FileTask['stage']) => Promise<void>, private check: () => void, private digest: (p: string) => Promise<string>, private sync: (p: string) => Promise<void>) {}
   private async saveEntry(task: FileTask, entry: DirectoryEntry): Promise<void> {
-    await db.request({
+    await dataStore.request({
       operation: 'taskEntrySave',
       taskId: task.id,
       entry

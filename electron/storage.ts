@@ -3,7 +3,7 @@ import { getWorkerPath } from './storage-path';
 import type { StorageCommand, StorageInfo, StorageResponse } from './storage-types';
 let worker: Worker | null = null;
 let ready = false;
-let dbPath = '';
+let dataPath = '';
 let lastError = '本地存储尚未初始化';
 let nextId = 1;
 const pending = new Map<number, {
@@ -18,7 +18,7 @@ function fail(error: Error): void {
 }
 export async function initialize(filePath: string): Promise<void> {
   if (worker) throw new Error('本地存储已初始化');
-  dbPath = filePath;
+  dataPath = filePath;
   const initialized = new Promise<void>((resolve, reject) => pending.set(0, {
     resolve: () => {
       ready = true;
@@ -29,7 +29,7 @@ export async function initialize(filePath: string): Promise<void> {
   try {
     worker = new Worker(getWorkerPath(__dirname), {
       workerData: {
-        dbPath
+        dataPath
       }
     });
     worker.on('message', (response: StorageResponse) => {
@@ -73,7 +73,7 @@ export function request<T>(command: StorageCommand): Promise<T> {
 export async function getStorageInfo(): Promise<StorageInfo> {
   if (!ready) return {
     ready: false,
-    dbPath,
+    dataPath,
     totalRecords: 0,
     legacyRecords: 0,
     error: lastError
@@ -85,7 +85,7 @@ export async function getStorageInfo(): Promise<StorageInfo> {
   } catch (error) {
     return {
       ready: false,
-      dbPath,
+      dataPath,
       totalRecords: 0,
       legacyRecords: 0,
       error: (error as Error).message

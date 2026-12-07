@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { promises as fs, constants, createReadStream } from 'node:fs';
 import { randomUUID, createHash } from 'node:crypto';
-import * as db from './db';
+import * as dataStore from './storage';
 import { filename, metadata, positiveId } from './validation';
 import { type Asset, type AssetInput, type Category, type FileTask, type Identity, type Library, type Metadata, type PreparedImport, type AppSnapshot, type IndexedFile } from './storage-types';
 import { DirectoryTransfer, scanDirectoryAsset } from './directory-transfer';
@@ -85,7 +85,7 @@ export class LibraryService {
     if (this.cancelled) throw new Error('操作已取消，源文件保留');
   }
   async libraries(): Promise<Library[]> {
-    const libs = await db.request<Library[]>({
+    const libs = await dataStore.request<Library[]>({
       operation: 'libraries'
     });
     return Promise.all(libs.map(async l => {
@@ -107,7 +107,7 @@ export class LibraryService {
     }));
   }
   async snapshot(): Promise<AppSnapshot> {
-    const storage = await db.getStorageInfo();
+    const storage = await dataStore.getStorageInfo();
     if (!storage.ready) return {
       libraries: [],
       categories: [],
@@ -116,9 +116,9 @@ export class LibraryService {
       tasks: [],
       busy: this.busy
     };
-    const [libraries, categories, tasks] = await Promise.all([this.libraries(), db.request<Category[]>({
+    const [libraries, categories, tasks] = await Promise.all([this.libraries(), dataStore.request<Category[]>({
       operation: 'categories'
-    }), db.request<FileTask[]>({
+    }), dataStore.request<FileTask[]>({
       operation: 'tasks'
     })]);
     return {
@@ -159,7 +159,7 @@ export class LibraryService {
           await fs.mkdir(p);
           created.push(p);
         }
-        const lib = await db.request<Library>({
+        const lib = await dataStore.request<Library>({
           operation: 'createLibrary',
           root,
           name: name.trim() || path.basename(root)
@@ -176,7 +176,7 @@ export class LibraryService {
     return this.exclusive(async () => {
       const l = await this.library(libraryId);
       label = filename(label);
-      const categories = await db.request<Category[]>({
+      const categories = await dataStore.request<Category[]>({
         operation: 'categories',
         libraryId
       });
@@ -184,7 +184,7 @@ export class LibraryService {
       const p = path.join(l.root, label);
       await fs.mkdir(p);
       try {
-        return await db.request({
+        return await dataStore.request({
           operation: 'addCategory',
           libraryId,
           name: label
@@ -217,7 +217,7 @@ export class LibraryService {
     return target;
   }
   async asset(id: number): Promise<Asset> {
-    const a = await db.request<Asset | undefined>({
+    const a = await dataStore.request<Asset | undefined>({
       operation: 'asset',
       id: positiveId(id)
     });
@@ -231,14 +231,14 @@ export class LibraryService {
     const s = await stat(p);
     if (s && (await fs.lstat(p)).isDirectory() !== (a.kind === 'directory')) throw new Error('资料项类型与实际路径不一致，请检查文件或文件夹');
     if (!s) {
-      await db.request({
+      await dataStore.request({
         operation: 'state',
         id: a.id,
         state: 'missing'
       });
       throw new Error('文件不存在，可能已被外部移动或删除');
     }
-    if (a.state === 'missing') await db.request({
+    if (a.state === 'missing') await dataStore.request({
       operation: 'state',
       id: a.id,
       state: 'active'
@@ -246,7 +246,7 @@ export class LibraryService {
     return p;
   }
   async pathForIndexedFile(id: number): Promise<string> {
-    const file = await db.request<IndexedFile | undefined>({
+    const file = await dataStore.request<IndexedFile | undefined>({
       operation: 'indexedFile',
       id: positiveId(id)
     });
@@ -271,7 +271,7 @@ export class LibraryService {
       if (a.kind !== 'directory') throw new Error('只能更新文件夹的内部文件索引');
       const root = await this.pathForAsset(a.id),
         entries = await scanDirectoryAsset(root);
-      return db.request({
+      return dataStore.request({
         operation: 'indexDirectory',
         assetId: a.id,
         entries,
@@ -282,11 +282,11 @@ export class LibraryService {
   async prepare(libraryId: number, sources: string[]): Promise<PreparedImport[]> {
     await this.library(libraryId);
     if (!Array.isArray(sources) || sources.length > 1000) throw new Error('一次最多选择 1000 个文件或文件夹');
-    const categories = await db.request<Category[]>({
+    const categories = await dataStore.request<Category[]>({
       operation: 'categories',
       libraryId
     });
-    const libs = await db.request<Library[]>({
+    const libs = await dataStore.request<Library[]>({
       operation: 'libraries'
     });
     const result: PreparedImport[] = [];
@@ -299,13 +299,13 @@ export class LibraryService {
       if (kind === 'directory' && libs.some(l => path.relative(canonical, l.root) === '' || within(canonical, l.root))) throw new Error('不能导入资料库根目录或包含资料库的上级目录');
       let existing: Asset | undefined;
       for (const l of libs) {
-        if (within(l.root, canonical)) existing = await db.request({
+        if (within(l.root, canonical)) existing = await dataStore.request({
           operation: 'assetContainingPath',
           libraryId: l.id,
           relativePath: path.relative(l.root, canonical).split(path.sep).join('/')
         });
         if (existing) break;
-        if (kind === 'directory' && within(l.root, canonical) && (await db.request<number>({
+        if (kind === 'directory' && within(l.root, canonical) && (await dataStore.request<number>({
           operation: 'assetsUnderPath',
           libraryId: l.id,
           relativePath: path.relative(l.root, canonical).split(path.sep).join('/')
@@ -328,7 +328,7 @@ export class LibraryService {
   }
   async edit(id: number, value: Metadata): Promise<Asset> {
     if (this.busy) throw new Error('请等待文件操作完成后修改信息');
-    return db.request({
+    return dataStore.request({
       operation: 'edit',
       id: positiveId(id),
       metadata: metadata(value)
@@ -337,7 +337,7 @@ export class LibraryService {
   private async save(task: FileTask, stage?: FileTask['stage'], error?: string): Promise<void> {
     if (stage) task.stage = stage;
     task.error = error;
-    await db.request({
+    await dataStore.request({
       operation: 'taskSave',
       task: {
         ...task,
@@ -376,11 +376,11 @@ export class LibraryService {
   }
   private async transfer(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, previous?: Asset, taskId = randomUUID()): Promise<Asset> {
     if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error('无效的任务 ID');
-    if ((await db.request<FileTask[]>({
+    if ((await dataStore.request<FileTask[]>({
       operation: 'tasks'
     })).some(t => t.id === taskId)) throw new Error('任务 ID 已存在');
     this.activeId = taskId;
-    const categories = await db.request<Category[]>({
+    const categories = await dataStore.request<Category[]>({
       operation: 'categories',
       libraryId
     });
@@ -418,7 +418,7 @@ export class LibraryService {
       asset,
       createdAt: new Date().toISOString()
     };
-    await db.request({
+    await dataStore.request({
       operation: 'taskBegin',
       task
     });
@@ -442,7 +442,7 @@ export class LibraryService {
       task.asset.fileName = name;
       task.asset.relativePath = category + '/' + name;
       task.target = await this.checkedPath(task.libraryId, task.asset.relativePath);
-      if (task.target === task.source || (await db.request({
+      if (task.target === task.source || (await dataStore.request({
         operation: 'assetByPath',
         libraryId: task.libraryId,
         relativePath: task.asset.relativePath
@@ -472,7 +472,7 @@ export class LibraryService {
       task.asset.fileName = name;
       task.asset.relativePath = category + '/' + name;
       task.target = await this.checkedPath(task.libraryId, task.asset.relativePath);
-      if (task.target === task.source || (await db.request({
+      if (task.target === task.source || (await dataStore.request({
         operation: 'assetByPath',
         libraryId: task.libraryId,
         relativePath: task.asset.relativePath
@@ -554,7 +554,7 @@ export class LibraryService {
       await this.directoryTransfer.verifySource(task);
       await this.directoryTransfer.verify(task, true);
     }
-    const a = await db.request<Asset>({
+    const a = await dataStore.request<Asset>({
       operation: 'commit',
       task
     });
@@ -567,7 +567,7 @@ export class LibraryService {
     // Cancellation after commit keeps both files until a later explicit retry.
     if (this.cancelled) {
       await this.save(task, 'pending-cleanup', '已归档，源文件待清理');
-      await db.request({
+      await dataStore.request({
         operation: 'state',
         id: a.id,
         state: 'pending-cleanup'
@@ -593,14 +593,14 @@ export class LibraryService {
         await fs.unlink(task.source);
         await syncDirectory(path.dirname(task.source));
       }
-      await db.request({
+      await dataStore.request({
         operation: 'state',
         id: task.assetId!,
         state: 'active'
       });
       await this.save(task, 'done');
     } catch (e) {
-      await db.request({
+      await dataStore.request({
         operation: 'state',
         id: task.assetId!,
         state: 'pending-cleanup'
@@ -612,7 +612,7 @@ export class LibraryService {
     // A lost database reply may still represent a committed transaction.
     let persisted: FileTask | undefined;
     try {
-      persisted = (await db.request<FileTask[]>({
+      persisted = (await dataStore.request<FileTask[]>({
         operation: 'tasks'
       })).find(t => t.id === task.id);
     } catch {
@@ -620,7 +620,7 @@ export class LibraryService {
     }
     if (persisted && ['committed', 'pending-cleanup'].includes(persisted.stage)) {
       await this.save(persisted, 'pending-cleanup', error.message);
-      if (persisted.assetId) await db.request({
+      if (persisted.assetId) await dataStore.request({
         operation: 'state',
         id: persisted.assetId,
         state: 'pending-cleanup'
@@ -663,7 +663,7 @@ export class LibraryService {
       await this.save(task);
       try {
         await this.trash(source);
-        await db.request({
+        await dataStore.request({
           operation: 'commit',
           task
         });
@@ -677,12 +677,12 @@ export class LibraryService {
   }
   async recover(onlyId?: string): Promise<void> {
     return this.exclusive(async () => {
-      const tasks = await db.request<FileTask[]>({
+      const tasks = await dataStore.request<FileTask[]>({
         operation: 'tasks'
       });
       for (const summary of tasks) {
         if (onlyId && summary.id !== onlyId || terminal.has(summary.stage)) continue;
-        const task = await db.request<FileTask>({
+        const task = await dataStore.request<FileTask>({
           operation: 'taskDetail',
           id: summary.id
         });
@@ -694,7 +694,7 @@ export class LibraryService {
           if (task.kind === 'delete') {
             const current = await stat(await this.checkedPath(task.libraryId, task.asset.relativePath));
             if (!current) {
-              await db.request({
+              await dataStore.request({
                 operation: 'commit',
                 task
               });

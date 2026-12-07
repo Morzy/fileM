@@ -9,7 +9,8 @@ export default defineConfig({
       lib: {
         entry: {
           main: resolve('electron/main.ts'),
-          'db-worker': resolve('electron/db-worker.ts')
+          'storage-worker': resolve('electron/storage-worker.ts'),
+          'regex-worker': resolve('electron/regex-worker.ts')
         }
       }
     }

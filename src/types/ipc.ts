@@ -24,7 +24,7 @@ export interface ElectronAPI {
   locateAsset(id: number): Promise<void>;
   openIndexedFile(id: number): Promise<void>;
   locateIndexedFile(id: number): Promise<void>;
-  indexedFiles(assetId: number, term: string, limit: number, offset: number): Promise<IndexedFilePage>;
+  indexedFiles(assetId: number, term: string, limit: number, offset: number, regex?: boolean): Promise<IndexedFilePage>;
   refreshFolderIndex(id: number): Promise<Asset>;
   legacy(term: string, limit: number, offset: number): Promise<{
     rows: LegacyRecord[];

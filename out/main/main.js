@@ -2,22 +2,12 @@
 const electron = require("electron");
 const path = require("node:path");
 const node_worker_threads = require("node:worker_threads");
+const validation = require("./validation-BdUuI79i.js");
 const node_fs = require("node:fs");
 const node_crypto = require("node:crypto");
-const validation = require("./validation-CQ_cCfdx.js");
-function getWorkerPath(directory) {
-  return path.join(directory, "db-worker.js").replace(
-    path.sep + "app.asar" + path.sep,
-    path.sep + "app.asar.unpacked" + path.sep
-  );
-}
-function getDatabasePath(options) {
-  const directory = options.packaged ? options.portableDirectory || path.dirname(options.executablePath) : options.appPath;
-  return path.join(directory, "data", "files.sqlite");
-}
 let worker = null;
 let ready = false;
-let dbPath = "";
+let dataPath = "";
 let lastError = "本地存储尚未初始化";
 let nextId = 1;
 const pending = /* @__PURE__ */ new Map();
@@ -29,7 +19,7 @@ function fail(error) {
 }
 async function initialize(filePath) {
   if (worker) throw new Error("本地存储已初始化");
-  dbPath = filePath;
+  dataPath = filePath;
   const initialized = new Promise((resolve, reject) => pending.set(0, {
     resolve: () => {
       ready = true;
@@ -38,9 +28,9 @@ async function initialize(filePath) {
     reject
   }));
   try {
-    worker = new node_worker_threads.Worker(getWorkerPath(__dirname), {
+    worker = new node_worker_threads.Worker(validation.getWorkerPath(__dirname), {
       workerData: {
-        dbPath
+        dataPath
       }
     });
     worker.on("message", (response) => {
@@ -84,7 +74,7 @@ function request(command) {
 async function getStorageInfo() {
   if (!ready) return {
     ready: false,
-    dbPath,
+    dataPath,
     totalRecords: 0,
     legacyRecords: 0,
     error: lastError
@@ -96,7 +86,7 @@ async function getStorageInfo() {
   } catch (error) {
     return {
       ready: false,
-      dbPath,
+      dataPath,
       totalRecords: 0,
       legacyRecords: 0,
       error: error.message
@@ -1393,14 +1383,14 @@ else {
   });
   void electron.app.whenReady().then(async () => {
     try {
-      const databasePath = getDatabasePath({
+      const dataPath2 = validation.getDataPath({
         packaged: electron.app.isPackaged,
         executablePath: process.execPath,
         appPath: electron.app.getAppPath(),
         portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR
       });
-      await initialize(databasePath);
-      config = new ConfigStore(path.join(path.dirname(path.dirname(databasePath)), "config.json"), {
+      await initialize(dataPath2);
+      config = new ConfigStore(path.join(path.dirname(path.dirname(dataPath2)), "config.json"), {
         isEncryptionAvailable: () => electron.safeStorage.isEncryptionAvailable() && (process.platform !== "linux" || electron.safeStorage.getSelectedStorageBackend() !== "basic_text"),
         encryptString: (value) => electron.safeStorage.encryptString(value),
         decryptString: (value) => electron.safeStorage.decryptString(value)
@@ -1426,7 +1416,7 @@ electron.app.on("before-quit", (event) => {
   event.preventDefault();
   quitting = true;
   llm?.cancelAll();
-  void service.waitForIdle().then(() => close()).finally(() => electron.app.quit());
+  void service.waitForIdle().then(() => close()).catch((error) => console.error("关闭本地 JSONL 存储失败", error)).finally(() => electron.app.quit());
 });
 function trusted(event) {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error("不可信的请求来源");
@@ -1471,6 +1461,7 @@ handle("task:retry", (id) => service.recover(id));
 handle("asset:search", (query) => {
   if (!validation.object(query)) throw new Error("搜索参数无效");
   for (const key of ["term", "category", "company"]) if (query[key] !== void 0 && typeof query[key] !== "string") throw new Error("搜索字段必须是文本");
+  if (query.regex !== void 0 && typeof query.regex !== "boolean") throw new Error("正则选项无效");
   if (query.libraryId !== void 0) validation.positiveId(query.libraryId);
   for (const key of ["limit", "offset"]) if (query[key] !== void 0 && (!Number.isSafeInteger(query[key]) || Number(query[key]) < 0)) throw new Error("分页参数无效");
   return request({
@@ -1497,12 +1488,13 @@ handle("asset:file-open", async (id) => {
   if (error) throw new Error("打开内部文件失败：" + error);
 });
 handle("asset:file-locate", async (id) => electron.shell.showItemInFolder(await service.pathForIndexedFile(id)));
-handle("asset:files", async (assetId, term, limit, offset) => {
+handle("asset:files", async (assetId, term, limit, offset, regex = false) => {
   const a = await service.asset(assetId);
   if (a.kind !== "directory") throw new Error("只能查询文件夹内部文件");
-  if (typeof term !== "string" || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error("文件索引查询参数无效");
+  if (typeof term !== "string" || typeof regex !== "boolean" || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error("文件索引查询参数无效");
   return request({
     operation: "indexedFiles",
+    regex,
     assetId: validation.positiveId(assetId),
     term,
     limit,
@@ -1524,7 +1516,7 @@ handle("llm:save", (settings) => config.update(settings));
 handle("llm:analyze", (id, rawText, fileName, categories) => llm.analyze(id, rawText, fileName, categories));
 handle("storage:open-directory", async () => {
   const info = await getStorageInfo();
-  const error = await electron.shell.openPath(path.dirname(info.dbPath));
+  const error = await electron.shell.openPath(path.dirname(info.dataPath));
   if (error) throw new Error(error);
 });
 electron.ipcMain.on("task:cancel", (event, id) => {

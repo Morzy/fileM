@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } from 'electron';
 import path from 'node:path';
-import * as db from './db';
-import { getDatabasePath } from './storage-path';
+import * as dataStore from './storage';
+import { getDataPath } from './storage-path';
 import { LibraryService } from './library-service';
 import { ConfigStore } from './config';
 import { LLMService } from './llm';
@@ -44,14 +44,14 @@ if (!locked) app.quit();else {
   });
   void app.whenReady().then(async () => {
     try {
-      const databasePath = getDatabasePath({
+      const dataPath = getDataPath({
         packaged: app.isPackaged,
         executablePath: process.execPath,
         appPath: app.getAppPath(),
         portableDirectory: process.env.PORTABLE_EXECUTABLE_DIR
       });
-      await db.initialize(databasePath);
-      config = new ConfigStore(path.join(path.dirname(path.dirname(databasePath)), 'config.json'), {
+      await dataStore.initialize(dataPath);
+      config = new ConfigStore(path.join(path.dirname(path.dirname(dataPath)), 'config.json'), {
         isEncryptionAvailable: () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
         encryptString: value => safeStorage.encryptString(value),
         decryptString: value => safeStorage.decryptString(value)
@@ -77,7 +77,7 @@ app.on('before-quit', event => {
   event.preventDefault();
   quitting = true;
   llm?.cancelAll();
-  void service.waitForIdle().then(() => db.close()).finally(() => app.quit());
+  void service.waitForIdle().then(() => dataStore.close()).catch(error => console.error('关闭本地 JSONL 存储失败', error)).finally(() => app.quit());
 });
 function trusted(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): void {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('不可信的请求来源');
@@ -122,14 +122,15 @@ handle('task:retry', id => service.recover(id));
 handle('asset:search', (query: SearchQuery) => {
   if (!object(query)) throw new Error('搜索参数无效');
   for (const key of ['term', 'category', 'company']) if (query[key] !== undefined && typeof query[key] !== 'string') throw new Error('搜索字段必须是文本');
+  if (query.regex !== undefined && typeof query.regex !== 'boolean') throw new Error('正则选项无效');
   if (query.libraryId !== undefined) positiveId(query.libraryId);
   for (const key of ['limit', 'offset']) if (query[key] !== undefined && (!Number.isSafeInteger(query[key]) || Number(query[key]) < 0)) throw new Error('分页参数无效');
-  return db.request({
+  return dataStore.request({
     operation: 'search',
     query
   });
 });
-handle('asset:companies', () => db.request({
+handle('asset:companies', () => dataStore.request({
   operation: 'companies'
 }));
 handle('asset:detail', id => service.asset(id));
@@ -148,12 +149,13 @@ handle('asset:file-open', async id => {
   if (error) throw new Error('打开内部文件失败：' + error);
 });
 handle('asset:file-locate', async id => shell.showItemInFolder(await service.pathForIndexedFile(id)));
-handle('asset:files', async (assetId, term, limit, offset) => {
+handle('asset:files', async (assetId, term, limit, offset, regex = false) => {
   const a = await service.asset(assetId);
   if (a.kind !== 'directory') throw new Error('只能查询文件夹内部文件');
-  if (typeof term !== 'string' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('文件索引查询参数无效');
-  return db.request({
+  if (typeof term !== 'string' || typeof regex !== 'boolean' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('文件索引查询参数无效');
+  return dataStore.request({
     operation: 'indexedFiles',
+    regex,
     assetId: positiveId(assetId),
     term,
     limit,
@@ -163,7 +165,7 @@ handle('asset:files', async (assetId, term, limit, offset) => {
 handle('asset:reindex', id => service.refreshFolderIndex(id));
 handle('legacy:search', (term, limit, offset) => {
   if (typeof term !== 'string' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('旧索引查询参数无效');
-  return db.request({
+  return dataStore.request({
     operation: 'legacy',
     term,
     limit,
@@ -174,8 +176,8 @@ handle('llm:config', () => config.info());
 handle('llm:save', settings => config.update(settings));
 handle('llm:analyze', (id, rawText, fileName, categories) => llm.analyze(id, rawText, fileName, categories));
 handle('storage:open-directory', async () => {
-  const info = await db.getStorageInfo();
-  const error = await shell.openPath(path.dirname(info.dbPath));
+  const info = await dataStore.getStorageInfo();
+  const error = await shell.openPath(path.dirname(info.dataPath));
   if (error) throw new Error(error);
 });
 ipcMain.on('task:cancel', (event, id) => {

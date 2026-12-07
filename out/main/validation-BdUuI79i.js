@@ -1,4 +1,12 @@
 "use strict";
+const path = require("node:path");
+function getWorkerPath(directory, name = "storage-worker.js") {
+  return path.join(directory, name).replace(path.sep + "app.asar" + path.sep, path.sep + "app.asar.unpacked" + path.sep);
+}
+function getDataPath(options) {
+  const directory = options.packaged ? options.portableDirectory || path.dirname(options.executablePath) : options.appPath;
+  return path.join(directory, "data", "records.jsonl");
+}
 const emptyMetadata = () => ({
   title: "",
   company: "",
@@ -36,6 +44,8 @@ function metadata(value) {
   return result;
 }
 exports.filename = filename;
+exports.getDataPath = getDataPath;
+exports.getWorkerPath = getWorkerPath;
 exports.metadata = metadata;
 exports.object = object;
 exports.positiveId = positiveId;

@@ -46,7 +46,7 @@ export default function SettingsPage({
   }
   return <div className="settings-content">
     <h2>设置</h2>
-    <section className="card"><h3>本地数据</h3><p>SQLite 保存所有资料库的记录，文件保存在各自的资料库目录中。</p><code>{snapshot.storage.dbPath}</code><p>{snapshot.storage.totalRecords.toLocaleString()} 个文件 · {snapshot.storage.legacyRecords.toLocaleString()} 条旧索引</p><button onClick={() => {
+    <section className="card"><h3>本地数据</h3><p>资料信息以 JSONL 文本保存在本机，实际文件保存在各自的资料库目录中。</p><code>{snapshot.storage.dataPath}</code><p>{snapshot.storage.totalRecords.toLocaleString()} 个文件 · {snapshot.storage.legacyRecords.toLocaleString()} 条旧索引</p><button onClick={() => {
         void window.electronAPI.openDataDirectory().catch(e => onError(e.message));
       }}>打开数据目录</button></section>
     <section className="card"><h3>资料库状态</h3>{snapshot.libraries.map(l => <div className="library-status" key={l.id}><strong>{l.name}</strong><code>{l.root}</code><span className={l.available ? 'success' : 'error'}>{l.available ? '可用' : '不可用：' + l.error}</span></div>)}<button onClick={() => void refresh()}>重新检查</button></section>

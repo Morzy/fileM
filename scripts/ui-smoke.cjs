@@ -10,7 +10,8 @@ if (!process.env.FILEM_UI_SMOKE_CHILD) {
   process.exit(result.status ?? 1)
 }
 const { app,BrowserWindow,dialog,shell } = require('electron')
-let directory,exitCode=1
+let directory,exitCode=1,exitRequested=false
+function requestQuit() { if (!exitRequested) { exitRequested=true; app.quit() } }
 async function main() {
   directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'filem-ui-')))
   app.setPath('userData',path.join(directory,'profile'))
@@ -84,11 +85,15 @@ async function main() {
     await click('更新内部文件索引');await waitFor('document.querySelectorAll("tbody tr").length === 0');await input('.search-input','新来的文件');await waitFor('document.querySelector(".file-match-preview")?.textContent.includes("附件/新来的文件.txt")');
     await execute('document.querySelector("tbody tr").click()');await waitFor('document.querySelector(".detail-file-match code")?.textContent === "附件/新来的文件.txt"');
     const refreshed=await execute('window.electronAPI.search({term:"改名后的文件"})');assert.equal(refreshed.total,1);assert.equal((await execute('window.electronAPI.search({term:"内部唯一文件"})')).total,0);
+    await input('.search-input','^新来的.*\\.txt$');await execute('document.querySelector("input[aria-label=正则搜索]").click()');
+    await waitFor('document.querySelector("input[aria-label=正则搜索]").checked && document.querySelector(".file-match-preview")?.textContent.includes("附件/新来的文件.txt")');
+    await click('查看命中文件');await waitFor('document.querySelector(".indexed-files-panel .checkbox input")?.checked && document.querySelector(".indexed-file-row code")?.textContent === "附件/新来的文件.txt"');await click('关闭');
+    await input('.search-input','[');await waitFor('document.querySelector(".global-error")?.textContent.includes("正则表达式无效")');await input('.search-input','新来的.*');await waitFor('!document.querySelector(".global-error") && document.querySelector(".file-match-preview")?.textContent.includes("附件/新来的文件.txt")');
     const image=await window.webContents.capturePage();const screenshot=path.join(os.tmpdir(),'filem-ui-smoke.png');await fs.writeFile(screenshot,image.toPNG());process.stdout.write('UI screenshot: '+screenshot+'\n')
     assert.deepEqual(errors,[])
-    process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, whole-folder import, nested-file search/open/locate and explicit index refresh\n')
+    process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, whole-folder import, nested-file search/open/locate explicit index refresh and regex controls\n')
     exitCode=0
-  } finally { clearTimeout(timeout); if (window && !window.isDestroyed()) window.destroy(); app.quit() }
+  } finally { clearTimeout(timeout); if (window && !window.isDestroyed()) window.destroy(); requestQuit() }
 }
-main().catch(error => { process.stderr.write(error.stack+'\n'); app.quit() })
+main().catch(error => { process.stderr.write(error.stack+'\n'); requestQuit() })
 app.on('will-quit',() => { if (directory) require('node:fs').rmSync(directory,{ recursive:true,force:true }); app.exit(exitCode) })
