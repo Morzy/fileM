@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import MetadataEditor, { makeDraft, readDraft, type Draft } from './components/MetadataEditor';
 import IndexedFilesPanel from './components/IndexedFilesPanel';
+import ScanProgress from './components/ScanProgress';
 import SettingsPage from './pages/SettingsPage';
 import type { AppSnapshot, Asset, Category, FileTask, LegacyRecord, PreparedImport, SearchPage, SearchHit, IndexedFile } from './types/ipc';
 type Page = 'library' | 'legacy' | 'settings';
@@ -100,18 +101,28 @@ export default function App() {
       setError((e as Error).message);
     }
   }, []);
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
-    const unsubscribe = window.electronAPI.onTask(t => {
-      setActiveTask(t);
+  useEffect(
+    // 订阅任务状态，扫描进度只更新界面，避免频繁读取完整快照。
+    () => {
+      // 加载初始快照，并定期同步后台状态。
       void refresh();
-    });
-    return () => {
-      clearInterval(timer);
-      unsubscribe();
-    };
-  }, [refresh]);
+      const timer = setInterval(() => void refresh(), 5000);
+      const unsubscribe = window.electronAPI.onTask(
+        // 接收扫描统计，只有任务结束或非扫描事件才刷新快照。
+        t => {
+          // 累计进度通过本地状态即时展示，不额外触发目录检查。
+          setActiveTask(t);
+          if (!t.scanProgress || ['done', 'failed', 'cancelled'].includes(t.stage)) void refresh();
+        });
+      // 组件卸载时释放定时器和任务订阅。
+      return (
+        // 解除后台任务监听并停止定期检查。
+        () => {
+        // 防止组件卸载后继续刷新状态。
+        clearInterval(timer);
+        unsubscribe();
+      });
+    }, [refresh]);
   useEffect(() => {
     void window.electronAPI.companies().then(setCompanies).catch(() => {});
   }, [snapshot?.storage.totalRecords, revision]);
@@ -232,15 +243,19 @@ export default function App() {
     setQueue(current => current.map(q => q.id === id ? update(q) : q));
   }
 
+  // 校验队列信息并开始导入，完成后将实际容量同步回队列。
   async function commitQueue(q: QueueItem) {
+    // 先解析用户填写的信息，输入错误时不启动扫描或文件移动。
     let value;
     try {
       value = readDraft(q.draft);
     } catch (e) {
+      // 保留队列草稿，供用户修正无效信息。
       setError((e as Error).message);
       return;
     }
     const taskId = crypto.randomUUID();
+    // 清除上一任务的进度，关联当前队列项和新任务。
     setActiveTask(null);
     updateQueue(q.id, current => ({
       ...current,
@@ -248,28 +263,53 @@ export default function App() {
       taskId,
       error: undefined
     }));
-    await run(async () => {
-      try {
-        const a = await window.electronAPI.importFile(taskId, q.libraryId, q.source, q.categoryId, value, q.kind === 'directory' ? {
-          skipImageIndex: q.skipImageIndex
-        } : undefined);
-        updateQueue(q.id, current => ({
-          ...current,
-          status: 'done',
-          assetId: a.id
-        }));
-        select(a);
-        const next = queue.find(item => item.id !== q.id && item.status !== 'done');
-        if (next) setQueueId(next.id);
-      } catch (e) {
-        updateQueue(q.id, current => ({
-          ...current,
-          status: 'error',
-          error: (e as Error).message
-        }));
-        throw e;
-      }
+    await run(
+      // 提交导入并在成功后展示最终容量，失败时允许重试。
+      async () => {
+        // 等待后台扫描和原子提交；扫描进度通过任务事件实时更新。
+        try {
+          const a = await window.electronAPI.importFile(taskId, q.libraryId, q.source, q.categoryId, value, q.kind === 'directory' ? {
+            skipImageIndex: q.skipImageIndex
+          } : undefined);
+          // 完成导入后保存真实容量，不再显示准备阶段的未知大小。
+          updateQueue(q.id,
+            // 将已提交资料的信息回写到队列项。
+            current => {
+              // 保留草稿与来源，并更新完成状态和容量。
+              return { ...current, status: 'done', assetId: a.id, size: a.size };
+            });
+          select(a);
+          const next = queue.find(item => item.id !== q.id && item.status !== 'done');
+          if (next) setQueueId(next.id);
+        } catch (e) {
+          // 导入失败保留来源和草稿，用户可以检查原因后重试。
+          updateQueue(q.id, current => ({
+            ...current,
+            status: 'error',
+            error: (e as Error).message
+          }));
+          throw e;
+        }
     });
+  }
+
+  // 重新扫描选中的文件夹，更新详情和已打开的内部文件列表。
+  async function rescanFolder(a: Asset): Promise<void> {
+    // 清除旧任务统计，避免重新扫描时显示上一次的数量。
+    setActiveTask(null);
+    await run(
+      // 后台扫描成功后刷新当前资料与内部文件列表。
+      async () => {
+        // 只有扫描完整成功后才使用新的资料容量和索引结果。
+        const updated = await window.electronAPI.refreshFolderIndex(a.id);
+        select(updated);
+        setFilesPanel(
+          // 保持列表的搜索条件，并替换资料以重新读取内部索引。
+          current => {
+            // 只更新本次扫描对应的列表，避免替换其他文件夹。
+            return current?.asset.id === updated.id ? { ...current, asset: updated } : current;
+          });
+      });
   }
 
   function suggestCategory(name: string, categories: Category[], set: (id: number) => void, edited: boolean) {
@@ -303,6 +343,13 @@ export default function App() {
   }
 
   const total = page === 'legacy' ? legacy.total : results.total;
+  // 将实时任务统计合并到持久化任务列表，队列收起后仍能看到扫描进度。
+  const displayTasks = snapshot?.tasks.map(
+    // 活跃任务使用最新通知，其余任务保留快照状态。
+    task => {
+      // 按任务 ID 合并，避免显示另一个文件夹的统计。
+      return activeTask?.id === task.id ? activeTask : task;
+    }) || [];
   // 根据资料存储方式显示实际位置、导入提示和移除索引操作。
   return <div className="app" onDragOver={e => {
     if (e.dataTransfer.types.includes('Files')) {
@@ -401,9 +448,12 @@ export default function App() {
                     asset: selected,
                     term: selected.matchedFileCount ? term : '',
                     regex
-                  })}>{selected.matchedFileCount ? '全部命中文件（' + selected.matchedFileCount + '）' : '查看内部文件索引'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void run(async () => {
-                    select(await window.electronAPI.refreshFolderIndex(selected.id));
-                  })}>更新内部文件索引</button></div></section>}<MetadataEditor key={selected.id} draft={draft} onChange={update => setDraft(update)} fileName={selected.fileName} categories={categoriesFor(selected.libraryId)} disabled={busy} onCategory={name => {
+                  })}>{selected.matchedFileCount ? '全部命中文件（' + selected.matchedFileCount + '）' : '查看内部文件索引'}</button><button disabled={busy || selected.state === 'deleted'} onClick={
+                    // 扫描选中文件夹并同步新增、删除或改名的内部文件。
+                    () => {
+                      // 后台扫描期间通过任务通知展示累计统计。
+                      void rescanFolder(selected);
+                    }}>重新扫描</button></div><p className="hint">后续添加、删除或改名文件后，点击“重新扫描”更新搜索索引。</p>{busy && activeTask?.assetId === selected.id && activeTask.scanProgress && <p><ScanProgress progress={activeTask.scanProgress} /></p>}</section>}<MetadataEditor key={selected.id} draft={draft} onChange={update => setDraft(update)} fileName={selected.fileName} categories={categoriesFor(selected.libraryId)} disabled={busy} onCategory={name => {
                 if (!categoriesFor(selected.libraryId).some(c => c.name === name)) setError('模型建议分类“' + name + '”，请通过新增分类显式创建；信息分析不会移动文件');
               }} /><button className="primary full" disabled={busy} onClick={() => void run(async () => {
                 select(await window.electronAPI.editAsset(selected.id, readDraft(draft)));
@@ -412,10 +462,15 @@ export default function App() {
                 })}>应用文件名和分类</button><p className="hint">{selected.storageMode === 'reference' ? '修改名称和分类只更新索引记录，原文件夹保留在原位置。' : '只保存信息不会移动文件。同名自动增加数字后缀。'}</p><button className="danger" disabled={busy || selected.state === 'deleted'} onClick={() => setDeleteConfirm(true)}>{selected.storageMode === 'reference' ? '移除索引' : '移入回收站'}</button></div></> : <div className="empty compact"><h3>文件详情</h3><p>选择文件查看与编辑信息</p></div>}</aside>}
         </div>
       </>}
-      {!!snapshot?.tasks.length && <div className="task-strip">{[...snapshot.tasks.filter(t => t.id === activeTask?.id), ...snapshot.tasks.filter(t => t.id !== activeTask?.id)].slice(0, 3).map(t => <div key={t.id}><span>{t.asset.fileName} · {stageNames[t.stage]} {t.progress && ' · ' + t.progress.completed + '/' + t.progress.total} {t.error && '：' + t.error}</span><button disabled={busy} onClick={() => void run(() => window.electronAPI.retryTask(t.id))}>核验并重试</button>{busy && activeTask?.id === t.id && t.kind !== 'delete' && <button onClick={() => window.electronAPI.cancelTask(t.id)}>取消操作</button>}{t.assetId && <button onClick={() => {
+      {!!snapshot?.tasks.length && <div className="task-strip">{[...displayTasks.filter(t => t.id === activeTask?.id), ...displayTasks.filter(t => t.id !== activeTask?.id)].slice(0, 3).map(
+        // 展示任务状态及最新扫描统计，支持队列收起后继续查看进度。
+        t => {
+          // 已知总数的搬运任务显示数量比例，目录扫描显示累计统计。
+          return <div key={t.id}><span>{t.asset.fileName} · {t.scanProgress && t.stage === 'planned' ? '扫描并统计' : stageNames[t.stage]} {t.scanProgress && <ScanProgress progress={t.scanProgress} />} {t.progress && ' · ' + t.progress.completed + '/' + t.progress.total} {t.error && '：' + t.error}</span><button disabled={busy} onClick={() => void run(() => window.electronAPI.retryTask(t.id))}>核验并重试</button>{busy && activeTask?.id === t.id && t.kind !== 'delete' && <button onClick={() => window.electronAPI.cancelTask(t.id)}>取消操作</button>}{t.assetId && <button onClick={() => {
             void detail(t.assetId!);
             setPage('library');
-          }}>查看文件</button>}</div>)}{snapshot.tasks.length > 3 && <small>另有 {snapshot.tasks.length - 3} 个待处理任务；处理后会继续显示。</small>}</div>}
+          }}>查看文件</button>}</div>;
+        })}{snapshot.tasks.length > 3 && <small>另有 {snapshot.tasks.length - 3} 个待处理任务；处理后会继续显示。</small>}</div>}
     </div>
     {dragging && <div className="drop-overlay"><strong>放入文件或文件夹，加入导入队列</strong><span>{currentLibrary?.name || '请先建立资料库'}</span></div>}
     {context && <div className="context-backdrop" onClick={() => setContext(null)} onContextMenu={e => {
@@ -432,7 +487,12 @@ export default function App() {
             setTimeout(() => document.querySelector<HTMLInputElement>(i === 2 ? '.file-controls input' : i === 4 ? '.file-controls select' : '.metadata-form input')?.focus(), 0);
           }
         }}>{label}</button>)}</div></div>}
-    {filesPanel && <IndexedFilesPanel key={filesPanel.asset.id} asset={filesPanel.asset} initialTerm={filesPanel.term} initialRegex={filesPanel.regex} busy={busy} onClose={() => setFilesPanel(null)} />}
+    {filesPanel && <IndexedFilesPanel key={filesPanel.asset.id} onRescan={
+      // 从内部文件列表直接重新扫描对应文件夹。
+      () => {
+        // 保留列表条件，扫描成功后刷新当前结果。
+        void rescanFolder(filesPanel.asset);
+      }} scanProgress={busy && activeTask?.assetId === filesPanel.asset.id ? activeTask.scanProgress : undefined} asset={filesPanel.asset} initialTerm={filesPanel.term} initialRegex={filesPanel.regex} busy={busy} onClose={() => setFilesPanel(null)} />}
     {createOpen && <div className="modal-backdrop"><section className="modal small"><h2>登记资料库</h2><p>新资料库使用空目录。已登记的目录可直接重新打开。</p><label>根目录<div className="input-actions"><input value={root} onChange={e => setRoot(e.target.value)} placeholder="选择目录" /><button disabled={busy} onClick={() => {
               void window.electronAPI.selectFolder().then(p => {
                 if (p) setRoot(p);
@@ -455,7 +515,7 @@ export default function App() {
       q => {
         // 队列行展示来源名称、资料库和当前进度。
         return <button key={q.id} className={queueItem?.id === q.id ? 'selected' : ''} disabled={busy && q.id !== queueItem?.id} onClick={() => setQueueId(q.id)}><strong>{q.fileName}</strong><small>{snapshot?.libraries.find(l => l.id === q.libraryId)?.name} · {q.status === 'done' ? q.kind === 'directory' ? '已索引' : '已归档' : q.status === 'working' ? '处理中' : q.status === 'error' ? '失败，可重试' : '待填写'}</small></button>;
-      })}{!queue.length && <p>拖拽或选择文件后显示在这里。</p>}</aside><div className="queue-editor">{queueItem && <><h3>{queueItem.fileName}</h3><code>{queueItem.source}</code><p>{queueItem.kind === 'directory' ? '文件夹保留原位置，不移动或复制；索引各级内部文件名和路径 · ' : ''}{sizeText(queueItem.size)}</p>{queueItem.status === 'done' ? <><p className="success">{queueItem.kind === 'directory' ? '已索引，原文件夹保留在原位置' : '已归档'}</p><button onClick={() => {
+      })}{!queue.length && <p>拖拽或选择文件后显示在这里。</p>}</aside><div className="queue-editor">{queueItem && <><h3>{queueItem.fileName}</h3><code>{queueItem.source}</code><p>{queueItem.kind === 'directory' ? '文件夹保留原位置，不移动或复制；索引各级内部文件名和路径 · ' : ''}{queueItem.size === undefined ? '容量将在确认导入后统计' : sizeText(queueItem.size)}</p>{queueItem.status === 'done' ? <><p className="success">{queueItem.kind === 'directory' ? '已索引，原文件夹保留在原位置' : '已归档'}</p><button onClick={() => {
                   if (queueItem.assetId) void detail(queueItem.assetId);
                   setShowQueue(false);
                   setPage('library');
@@ -476,6 +536,6 @@ export default function App() {
                 }))} fileName={queueItem.fileName} categories={categoriesFor(queueItem.libraryId)} disabled={busy} onCategory={name => suggestCategory(name, categoriesFor(queueItem.libraryId), id => updateQueue(queueItem.id, q => q.categoryEdited ? q : {
                   ...q,
                   categoryId: id
-                }), queueItem.categoryEdited)} />{queueItem.error && <p className="error">{queueItem.error}</p>}{queueItem.status === 'working' && queueItem.taskId && <div className="row"><span>{activeTask ? stageNames[activeTask.stage] : '准备资料…'}{activeTask?.progress && ' · ' + activeTask.progress.completed + '/' + activeTask.progress.total}</span><button onClick={() => window.electronAPI.cancelTask(queueItem.taskId!)}>取消操作</button></div>}<div className="row"><button className="primary" disabled={busy} onClick={() => void commitQueue(queueItem)}>{queueItem.kind === 'directory' ? '确认并索引' : '确认并归档'}</button><button disabled={busy} onClick={() => setQueue(q => q.filter(item => item.id !== queueItem.id))}>移出队列</button></div></>}</>}</div></div>{error && <p className="error">{error}</p>}</section></div>}
+                }), queueItem.categoryEdited)} />{queueItem.error && <p className="error">{queueItem.error}</p>}{queueItem.status === 'working' && queueItem.taskId && <div className="row"><span>{activeTask?.scanProgress && activeTask.id === queueItem.taskId ? <ScanProgress progress={activeTask.scanProgress} /> : activeTask ? stageNames[activeTask.stage] : '准备资料…'}{activeTask?.progress && ' · ' + activeTask.progress.completed + '/' + activeTask.progress.total}</span><button onClick={() => window.electronAPI.cancelTask(queueItem.taskId!)}>取消操作</button></div>}<div className="row"><button className="primary" disabled={busy} onClick={() => void commitQueue(queueItem)}>{queueItem.kind === 'directory' ? '确认并索引' : '确认并归档'}</button><button disabled={busy} onClick={() => setQueue(q => q.filter(item => item.id !== queueItem.id))}>移出队列</button></div></>}</>}</div></div>{error && <p className="error">{error}</p>}</section></div>}
   </div>;
 }

@@ -177,7 +177,7 @@ async t => {
       async () => {
       // 创建目录和内部文件，确认同批选择只保留父目录。
       const src = await folder('A公司资料'), child = path.join(src,'附件','产品说明.txt');
-      const prepared = await service.prepare(l1.id,[src,child]); assert.equal(prepared.length,1); assert.equal(prepared[0].kind,'directory'); assert.equal(prepared[0].size,Buffer.byteLength('合同内容产品内容'));
+      const prepared = await service.prepare(l1.id,[src,child]); assert.equal(prepared.length,1); assert.equal(prepared[0].kind,'directory'); assert.equal(prepared[0].size,undefined);
       const a = await service.importFile(l1.id,src,await cat(l1.id,'文档'),{ ...m('文件夹公司A'),title:'A公司文档资料' });
       assert.equal(a.kind,'directory'); assert.equal(a.storageMode,'reference'); assert.equal(a.relativePath,'文档/A公司资料'); assert.equal(await exists(src),true);
       assert.equal(await exists(path.join(l1.root,'文档','A公司资料')),false);
@@ -200,6 +200,73 @@ async t => {
         });
       await indexOnly.delete(a.id); assert.equal((await service.asset(a.id)).state,'deleted'); assert.ok(await exists(child));
       assert.equal((await search({ company:'文件夹公司A' })).total,0); assert.equal((await search({ term:'产品说明',company:'文件夹公司A',includeDeleted:true })).total,1); await assert.rejects(service.pathForIndexedFile(childId),/索引已移除/);
+    });
+    await t.test('folder preparation never traverses content and confirmed scans report cumulative progress',
+      // 验证导入队列不等待统计，确认后才遍历并持续报告实际数量与容量。
+      async () => {
+      // 创建多文件目录，并记录后台的进度通知。
+      const root=path.join(directory,'确认后才扫描'),nested=path.join(root,'子目录'); await fs.mkdir(nested,{recursive:true});
+      for(let i=0;i<120;i++) await fs.writeFile(path.join(nested,'即时统计-'+i+'.txt'),'bytes');
+      const canonical=await fs.realpath(root), originalRead=fs.readdir, originalStat=fs.lstat, events=[];
+      const reporter=new LibraryService(
+        // 索引测试不操作回收站。
+        async () => {
+          // 保留测试目录中的文件。
+        },
+        // 保存独立的进度快照，防止后续累计更新影响断言。
+        task => {
+          // 忽略与统计无关的计划通知。
+          if(task.scanProgress) events.push({ ...task,scanProgress:{ ...task.scanProgress } });
+        });
+      // 准备队列期间禁止读取任何来源子目录。
+      fs.readdir=async (...args) => {
+        // 一旦准备流程递归统计，立即失败。
+        if(path.resolve(args[0]).startsWith(canonical)) throw new Error('确认前不应遍历文件夹');
+        return originalRead(...args);
+      };
+      try {
+        const prepared=await reporter.prepare(l1.id,[canonical]); assert.equal(prepared[0].size,undefined); assert.equal(events.length,0);
+      } finally {
+        // 恢复目录读取接口，再进行真正的确认扫描。
+        fs.readdir=originalRead;
+      }
+      // 模拟慢磁盘，验证扫描过程中至少收到一次非最终的累计进度。
+      fs.lstat=async (...args) => {
+        // 只延迟当前目录的子文件属性读取，不影响其他存储请求。
+        if(String(args[0]).startsWith(canonical+path.sep)) await new Promise(
+          // 延迟少量时间以覆盖扫描通知节流周期。
+          resolve => {
+            // 让出事件循环以允许界面处理进度消息。
+            setTimeout(resolve,2);
+          });
+        return originalStat(...args);
+      };
+      let a;
+      try { a=await reporter.importFile(l1.id,canonical,await cat(l1.id,'文档'),m()); } finally { fs.lstat=originalStat; }
+      assert.equal(a.size,600); assert.equal(events[0].scanProgress.files,0); assert.deepEqual(events.at(-1).scanProgress,{ files:120,directories:1,size:600 });
+      assert.ok(events.some(
+        // 确认存在扫描尚未结束时的数量通知。
+        event => {
+          // 中间进度必须介于零和最终数量之间。
+          return event.scanProgress.files>0 && event.scanProgress.files<120;
+        }));
+      // 后续新增文件可以重新扫描，最终统计与新增搜索结果一同更新。
+      await fs.writeFile(path.join(nested,'后续新加.txt'),'new'); events.length=0;
+      await reporter.refreshFolderIndex(a.id); assert.equal(events.at(-1).scanProgress.files,121); assert.equal(events.at(-1).scanProgress.size,603); assert.equal((await search({ term:'后续新加' })).rows[0].id,a.id);
+      const before=await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 });
+      // 取消重新扫描时保留旧索引，不写入不完整的统计结果。
+      let cancelled; cancelled=new LibraryService(
+        // 重新扫描不使用系统回收站。
+        async () => {
+          // 原目录始终保留。
+        },
+        // 收到扫描开始通知后模拟取消。
+        task => {
+          // 零文件统计代表新扫描刚开始。
+          if(task.scanProgress?.files===0) cancelled.cancel(task.id);
+        });
+      await fs.writeFile(path.join(nested,'取消后暂不索引.txt'),'keep'); await assert.rejects(cancelled.refreshFolderIndex(a.id),/取消/);
+      assert.deepEqual(await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 }),before); assert.equal((await search({ term:'取消后暂不索引' })).total,0); assert.ok(await exists(path.join(nested,'取消后暂不索引.txt')));
     });
     await t.test('same-name and empty folders are indexed without copies or hashes',
       // 验证重复名称与超大文件夹只建立索引，不产生搬运和内容校验。
@@ -294,9 +361,12 @@ async t => {
       for (const task of [partial,ready,committed]) { assert.equal(await exists(task.source),false); assert.equal(await fs.readFile(path.join(task.target,'附件','产品说明.txt'),'utf8'),'产品内容'); assert.equal((await search({ term:task.asset.fileName })).total,1); }
       const childHits=await search({ term:'只在内部的文件' }); assert.ok(childHits.rows.some(a => a.fileName==='恢复就绪目录')); assert.ok(childHits.rows.every(a => a.kind==='directory'));
     });
-    await t.test('directory links and folders containing independently managed assets cannot be imported',async () => {
+    await t.test('directory links are checked after confirmation and managed descendants are rejected early',
+      // 确认前不扫描目录内容，确认后仍拒绝内部符号链接。
+      async () => {
+      // 已纳管路径可直接查记录，内部链接留到扫描阶段验证。
       await assert.rejects(service.prepare(l1.id,[path.join(l1.root,'文档')]),/单独纳管/);
-      if (process.platform !== 'win32') { const src=await folder('含链接的文件夹'); await fs.symlink(path.join(directory,'不能移动.txt'),path.join(src,'链接')); await assert.rejects(service.prepare(l1.id,[src]),/符号链接/); assert.ok(await exists(src)); }
+      if (process.platform !== 'win32') { const src=await folder('含链接的文件夹'); await fs.symlink(path.join(directory,'不能移动.txt'),path.join(src,'链接')); assert.equal((await service.prepare(l1.id,[src]))[0].size,undefined); await assert.rejects(service.importFile(l1.id,src,await cat(l1.id,'其他'),m()),/符号链接/); assert.ok(await exists(src)); }
     });
     await t.test('nested filename search crosses libraries and inherits folder company and category filters',async () => {
       const src1=await folder('索引库一'),src2=await folder('索引库二');

@@ -294,22 +294,45 @@ export class LibraryService {
     return target;
   }
 
+  // 重新扫描文件夹并报告实时统计，扫描成功后一次替换索引，失败时保留旧索引。
   async refreshFolderIndex(id: number): Promise<Asset> {
-    return this.exclusive(async () => {
-      const a = await this.asset(id);
-      if (a.kind !== 'directory') throw new Error('只能更新文件夹的内部文件索引');
-      const root = await this.pathForAsset(a.id),
-        entries = await scanDirectoryAsset(root);
-      return dataStore.request({
-        operation: 'indexDirectory',
-        assetId: a.id,
-        entries,
-        modifiedAt: new Date((await fs.stat(root)).mtimeMs).toISOString()
+    // 扫描与导入互斥，防止两次更新覆盖相同资料项。
+    return this.exclusive(
+      // 为重新扫描创建临时进度任务，不创建任何文件搬运任务。
+      async () => {
+        // 校验资料类型和原目录，目录离线时保留已有记录。
+        const a = await this.asset(id);
+        if (a.kind !== 'directory') throw new Error('只能更新文件夹的内部文件索引');
+        const root = await this.pathForAsset(a.id);
+        const task: FileTask = {
+          id: randomUUID(), kind: 'import', libraryId: a.libraryId, assetId: a.id,
+          source: root, target: root, sourceIdentity: (await stat(root))!,
+          asset: { ...a }, stage: 'planned', createdAt: new Date().toISOString()
+        };
+        this.activeId = task.id;
+        try {
+          // 遍历原目录，统计新增、现有文件及容量，并检查用户取消请求。
+          const entries = await this.scanFolder(root, task);
+          this.checkCancelled();
+          // 扫描结束才提交完整清单，使删除、改名和新增文件同步生效。
+          const updated = await dataStore.request<Asset>({
+            operation: 'indexDirectory', assetId: a.id, entries,
+            modifiedAt: new Date((await fs.stat(root)).mtimeMs).toISOString()
+          });
+          task.stage = 'done';
+          this.notify({ ...task, entries: undefined });
+          return updated;
+        } catch (error) {
+          // 取消或扫描失败不修改旧索引，向界面报告结果以便再次扫描。
+          task.stage = this.cancelled ? 'cancelled' : 'failed';
+          task.error = (error as Error).message;
+          this.notify({ ...task, entries: undefined });
+          throw error;
+        }
       });
-    });
   }
 
-  // 检查导入来源并识别已纳管路径，文件夹仅扫描元信息以准备原地索引。
+  // 检查来源自身属性和已纳管路径，立即准备队列，文件夹内容留待确认后扫描。
   async prepare(libraryId: number, sources: string[]): Promise<PreparedImport[]> {
     // 校验目标资料库和批量选择数量，再准备分类与资料库信息。
     await this.library(libraryId);
@@ -350,18 +373,12 @@ export class LibraryService {
       const fileName = filename(path.basename(source));
       const ext = path.extname(fileName).toLowerCase();
       const category = kind === 'directory' ? '其他' : ['.mp4', '.mkv', '.avi', '.mov', '.webm', '.wmv', '.m4v', '.flv', '.ts'].includes(ext) ? '视频' : ['.pdf', '.txt', '.md', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.epub'].includes(ext) ? '文档' : '其他';
-      // 只读取目录结构与文件属性，不复制文件或计算文件内容校验值。
-      const entries = kind === 'directory' && !existing ? await scanDirectoryAsset(canonical,
-        // 在目录遍历期间响应取消，保留全部源文件。
-        () => {
-          // 检查当前任务是否已被用户取消。
-          this.checkCancelled();
-        }) : undefined;
+      // 准备阶段不遍历文件夹，避免大目录阻塞导入队列打开。
       result.push({
         kind,
         source: canonical,
         fileName,
-        size: existing?.size ?? (entries ? entries.filter(e => e.kind === 'file').reduce((sum, e) => sum + e.sourceIdentity.size, 0) : s.size),
+        size: existing?.size ?? (kind === 'file' ? s.size : undefined),
         categoryId: categories.find(c => c.name === category)!.id,
         existing
       });
@@ -378,6 +395,36 @@ export class LibraryService {
             return parent !== item && parent.kind === 'directory' && within(parent.source, item.source);
           });
       });
+  }
+
+  // 扫描文件夹时报告累计数量和容量，并限制通知频率以保持界面响应。
+  private async scanFolder(root: string, task: FileTask): Promise<NonNullable<FileTask['entries']>> {
+    // 开始扫描即发送零值进度，界面无需提前等待完整统计。
+    task.scanProgress = { files: 0, directories: 0, size: 0 };
+    this.notify({ ...task, entries: undefined });
+    let lastNotified = Date.now();
+    // 扫描只读文件属性；每个节点检查取消，每隔一段时间推送累计进度。
+    const entries = await scanDirectoryAsset(root,
+      // 用户取消时立即中断目录遍历并保留原文件。
+      () => {
+        // 扫描和重新扫描共用当前任务的取消状态。
+        this.checkCancelled();
+      },
+      // 将扫描数量与容量更新到任务，不为每个文件触发界面刷新。
+      progress => {
+        // 累计统计始终更新，通知最多每 150 毫秒一次。
+        task.scanProgress = progress;
+        task.asset.size = progress.size;
+        const now = Date.now();
+        if (now - lastNotified >= 150) {
+          lastNotified = now;
+          this.notify({ ...task, entries: undefined });
+        }
+      });
+    // 扫描完成后补发最终统计，短任务和空文件夹也能展示准确结果。
+    task.stage = 'ready';
+    this.notify({ ...task, entries: undefined });
+    return entries;
   }
 
   async edit(id: number, value: Metadata): Promise<Asset> {
@@ -510,18 +557,8 @@ export class LibraryService {
     if (task.kind === 'import') {
       const current = await stat(task.source);
       if (!current || !sameFile(current, task.sourceIdentity) || path.relative(task.source, await fs.realpath(task.source)) !== '') throw new Error('源文件夹缺失或已被替换，请重新导入');
-      const entries = await scanDirectoryAsset(task.source,
-        // 目录扫描期间检查取消标记，整个过程保留原文件。
-        () => {
-          // 允许用户中断大量文件的索引扫描。
-          this.checkCancelled();
-        });
-      task.asset.size = entries.reduce(
-        // 累计文件大小用于展示，不读取文件内容。
-        (sum, entry) => {
-          // 目录自身大小不计入资料容量。
-          return sum + (entry.kind === 'file' ? entry.sourceIdentity.size : 0);
-        }, 0);
+      // 确认导入之后边扫描边统计，通过任务通知显示累计数量和容量。
+      const entries = await this.scanFolder(task.source, task);
       // 将新清单交给提交事务一次性保存，无需持久化搬运校验清单。
       task.entries = entries;
       task.asset.modifiedAt = new Date(current.mtimeMs).toISOString();

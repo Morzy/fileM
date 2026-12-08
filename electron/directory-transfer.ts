@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { promises as fs, type Stats } from 'node:fs';
 import * as dataStore from './storage';
-import type { DirectoryEntry, FileTask, Identity } from './storage-types';
+import type { DirectoryEntry, DirectoryScanProgress, FileTask, Identity } from './storage-types';
 const identity = (s: Identity): Identity => ({
   dev: s.dev,
   ino: s.ino,
@@ -30,11 +30,21 @@ async function safePath(root: string, relativePath: string): Promise<string> {
   return p;
 }
 
-export async function scanDirectoryAsset(root: string, check = () => {}): Promise<DirectoryEntry[]> {
+// 遍历普通目录并收集文件属性，边扫描边报告数量和容量，不读取文件内容。
+export async function scanDirectoryAsset(root: string,
+  // 未指定取消检查时允许扫描继续进行。
+  check = () => {
+    // 默认扫描不绑定任务取消状态。
+  }, onProgress?: (progress: DirectoryScanProgress) => void): Promise<DirectoryEntry[]> {
+  // 验证根目录及实际路径，拒绝符号链接重定向。
   const rootStat = await inspect(root);
   if (!rootStat?.isDirectory() || path.relative(root, await fs.realpath(root)) !== '') throw new Error('文件夹不存在或已被重定向');
   const result: DirectoryEntry[] = [],
     pending = [''];
+  // 总文件数尚未知，先从零开始累计扫描统计。
+  const progress: DirectoryScanProgress = { files: 0, directories: 0, size: 0 };
+  onProgress?.({ ...progress });
+  // 使用目录队列逐层扫描，在每个目录和文件节点响应取消。
   while (pending.length) {
     check();
     const relative = pending.pop()!;
@@ -42,7 +52,12 @@ export async function scanDirectoryAsset(root: string, check = () => {}): Promis
     const entries = await fs.readdir(folder, {
       withFileTypes: true
     });
-    for (const item of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const item of entries.sort(
+      // 以名称排序目录项，保持多次扫描的遍历顺序一致。
+      (a, b) => {
+        // 同一目录中按文件名决定扫描顺序。
+        return a.name.localeCompare(b.name);
+      })) {
       check();
       const child = relative ? relative + '/' + item.name : item.name;
       const s = await inspect(await safePath(root, child));
@@ -52,9 +67,18 @@ export async function scanDirectoryAsset(root: string, check = () => {}): Promis
         kind: s.isDirectory() ? 'directory' : 'file',
         sourceIdentity: identity(s)
       });
-      if (s.isDirectory()) pending.push(child);
+      // 子目录加入待扫描队列，普通文件累加数量和实际容量。
+      if (s.isDirectory()) {
+        progress.directories++;
+        pending.push(child);
+      } else {
+        progress.files++;
+        progress.size += s.size;
+      }
+      onProgress?.({ ...progress });
     }
   }
+  // 返回完整清单，调用方在扫描成功后原子替换索引。
   return result;
 }
 export class DirectoryTransfer {
