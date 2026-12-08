@@ -112,8 +112,15 @@ export interface Identity {
   size: number;
   mtimeMs: number;
 }
+export interface DirectoryScanProgress {
+  files: number;
+  directories: number;
+  size: number;
+}
 export type TaskStage = 'planned' | 'target-created' | 'ready' | 'committed' | 'pending-cleanup' | 'done' | 'failed' | 'cancelled' | 'needs-review';
 export interface FileTask {
+  // 扫描结束前总量未知，展示已发现的文件数、子目录数和累计容量。
+  scanProgress?: DirectoryScanProgress;
   entries?: DirectoryEntry[];
   progress?: {
     completed: number;
@@ -246,7 +253,8 @@ export interface PreparedImport {
   kind: AssetKind;
   source: string;
   fileName: string;
-  size: number;
+  // 新文件夹在确认导入后才统计容量，准备队列时不提供大小。
+  size?: number;
   categoryId: number;
   existing?: Asset;
 }
