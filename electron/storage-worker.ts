@@ -7,6 +7,7 @@ const port = parentPort!,
   engine = new StorageEngine(store);
 let queue = Promise.resolve(),
   timer: ReturnType<typeof setTimeout> | undefined;
+
 function compactLater(): void {
   clearTimeout(timer);
   timer = setTimeout(() => {
@@ -14,6 +15,7 @@ function compactLater(): void {
   }, 1500);
   timer.unref();
 }
+
 void engine.load().then(() => {
   port.on('message', (request: StorageRequest) => {
     if (request.operation === 'close') clearTimeout(timer);

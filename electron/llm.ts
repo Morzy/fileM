@@ -50,13 +50,17 @@ export function parseCandidate(content: string): LLMCandidate {
 }
 export class LLMService {
   private controllers = new Map<string, AbortController>();
+
   constructor(private config: ConfigStore, private timeoutMs = 60000) {}
+
   cancel(id: string): void {
     this.controllers.get(id)?.abort(new Error('分析已取消'));
   }
+
   cancelAll(): void {
     for (const c of this.controllers.values()) c.abort(new Error('分析已取消'));
   }
+
   async analyze(id: string, rawText: string, fileName: string, categories: string[]): Promise<LLMCandidate> {
     if (typeof id !== 'string' || this.controllers.has(id)) throw new Error('分析任务 ID 无效或重复');
     if (typeof rawText !== 'string' || typeof fileName !== 'string' || !Array.isArray(categories) || !categories.every(c => typeof c === 'string') || rawText.length > 100000 || fileName.length > 300 || categories.length > 1000) throw new Error('分析输入格式错误或过长');

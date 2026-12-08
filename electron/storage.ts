@@ -10,12 +10,14 @@ const pending = new Map<number, {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
 }>();
+
 function fail(error: Error): void {
   ready = false;
   lastError = error.message;
   for (const request of pending.values()) request.reject(error);
   pending.clear();
 }
+
 export async function initialize(filePath: string): Promise<void> {
   if (worker) throw new Error('本地存储已初始化');
   dataPath = filePath;

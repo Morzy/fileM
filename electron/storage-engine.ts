@@ -21,14 +21,17 @@ const stages = new Set(['planned', 'target-created', 'ready', 'committed', 'pend
 const normalized = (p: string) => process.platform === 'win32' ? p.toLowerCase() : p;
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const entryId = (taskId: string, relativePath: string) => JSON.stringify([taskId, relativePath]);
+
 function relativeFile(p: string): void {
   if (typeof p !== 'string' || path.isAbsolute(p) || p.split('/').some(s => !s || s === '.' || s === '..' || s.includes('\0'))) throw new Error('无效的内部文件路径');
 }
+
 function validEntry(entry: DirectoryEntry): void {
   relativeFile(entry.relativePath);
   if (!['file', 'directory'].includes(entry.kind) || !object(entry.sourceIdentity) || !Number.isSafeInteger(entry.sourceIdentity.size) || entry.sourceIdentity.size < 0 || !Number.isFinite(entry.sourceIdentity.dev) || !Number.isFinite(entry.sourceIdentity.ino)) throw new Error('文件操作清单格式错误');
   new Date(entry.sourceIdentity.mtimeMs).toISOString();
 }
+
 export class StorageEngine {
   private assetFields = new Map<number, Fields>();
   private fileFields = new Map<number, Fields>();
@@ -36,7 +39,9 @@ export class StorageEngine {
   private entriesByTask = new Map<string, Map<string, DirectoryEntry>>();
   private assetPaths = new Map<string, number>();
   private order: number[] | null = null;
+
   constructor(readonly store: JsonlStore) {}
+
   async load(): Promise<void> {
     await this.store.load();
     try {
@@ -47,12 +52,15 @@ export class StorageEngine {
       throw e;
     }
   }
+
   private assetPath(libraryId: number, p: string): string {
     return libraryId + ':' + normalized(p);
   }
+
   private rows<T>(type: RecordType): T[] {
     return this.store.values<T>(type);
   }
+
   private checkAsset(a: StoredAsset): void {
     positiveId(a.id);
     positiveId(a.libraryId);
@@ -66,11 +74,13 @@ export class StorageEngine {
     if (a.relativePath !== category.name + '/' + filename(a.fileName) || typeof a.originalName !== 'string' || typeof a.sourcePath !== 'string') throw new Error('资产路径格式错误');
     if (!Number.isFinite(Date.parse(a.importedAt)) || !Number.isFinite(Date.parse(a.modifiedAt))) throw new Error('资产时间无效');
   }
+
   private checkTask(task: FileTask): void {
     if (typeof task.id !== 'string' || !['import', 'rename', 'move', 'delete'].includes(task.kind) || !stages.has(task.stage) || !object(task.asset) || typeof task.source !== 'string' || typeof task.target !== 'string') throw new Error('文件任务格式错误');
     positiveId(task.libraryId);
     if (!this.store.get<Library>('library', task.libraryId)) throw new Error('文件任务所属资料库不存在');
   }
+
   private validateState(): void {
     for (const type of ['library', 'category', 'asset', 'file', 'legacy'] as const) for (const [id, value] of this.store.records.get(type)!) {
       if (!object(value) || value.id !== Number(id) || Number(id) > this.store.counters[type]) throw new Error(type + ' 记录 ID 与计数器不一致');
@@ -115,21 +125,25 @@ export class StorageEngine {
       validEntry(item.entry);
     }
   }
+
   private fields(values: string[]): Fields {
     return {
       fields: values,
       text: values.join('\n').toLowerCase()
     };
   }
+
   private parentFields(a: StoredAsset): Fields {
     const l = this.store.get<Library>('library', a.libraryId)!;
     return this.fields([a.fileName, a.relativePath, path.join(l.root, ...a.relativePath.split('/')), a.title, a.company, ...a.tags, a.description, a.rawText, JSON.stringify(a.extra)]);
   }
+
   private childFields(f: IndexedFile): Fields {
     const a = this.store.get<StoredAsset>('asset', f.assetId)!,
       l = this.store.get<Library>('library', a.libraryId)!;
     return this.fields([f.fileName, f.relativePath, path.join(l.root, ...a.relativePath.split('/'), ...f.relativePath.split('/'))]);
   }
+
   private rebuild(): void {
     this.assetFields.clear();
     this.fileFields.clear();
@@ -153,6 +167,7 @@ export class StorageEngine {
       this.entriesByTask.set(item.taskId, entries);
     }
   }
+
   private async persist(changes: RecordChange[], counters: Counters = this.store.counters): Promise<void> {
     const oldAssets = new Map<number, StoredAsset>(),
       oldFiles = new Map<number, IndexedFile>();
@@ -197,6 +212,7 @@ export class StorageEngine {
       }
     }
   }
+
   private asset(id: number): Asset | undefined {
     const a = this.store.get<StoredAsset>('asset', id);
     if (!a) return undefined;
@@ -209,6 +225,7 @@ export class StorageEngine {
       categoryName: c.name
     };
   }
+
   private taskChange(task: FileTask): RecordChange {
     this.checkTask(task);
     return {
@@ -220,6 +237,7 @@ export class StorageEngine {
       }
     };
   }
+
   private fileChanges(a: StoredAsset, entries: DirectoryEntry[], counters: Counters): RecordChange[] {
     if (a.kind !== 'directory') throw new Error('只能为文件夹建立内部文件索引');
     const files = entries.filter(e => e.kind === 'file' && (!a.skipImageIndex || !isImageFile(e.relativePath))),
@@ -253,9 +271,11 @@ export class StorageEngine {
     }
     return changes;
   }
+
   private recent(): number[] {
     return this.order ||= this.rows<StoredAsset>('asset').sort((a, b) => compare(b.importedAt, a.importedAt) || b.id - a.id).map(a => a.id);
   }
+
   private async regexMatches(pattern: string, rows: {
     id: number;
     fields: string[];
@@ -297,6 +317,7 @@ export class StorageEngine {
       });
     });
   }
+
   private async matching(term: string, regex: boolean, ids: Set<number>): Promise<{
     parents: Set<number>;
     files: Set<number>;
@@ -331,6 +352,7 @@ export class StorageEngine {
       files
     };
   }
+
   private async search(q: SearchQuery): Promise<SearchPage> {
     const eligible = new Set<number>();
     for (const id of this.recent()) {
@@ -358,6 +380,7 @@ export class StorageEngine {
       total: ids.length
     };
   }
+
   private async indexedFiles(assetId: number, term: string, limit: number, offset: number, regex = false): Promise<IndexedFilePage> {
     let files = Array.from(this.filesByAsset.get(assetId)?.values() || []);
     if (term) {
@@ -375,6 +398,7 @@ export class StorageEngine {
       total: files.length
     };
   }
+
   async command(r: StorageCommand): Promise<unknown> {
     if (r.operation === 'close') {
       await this.store.close();

@@ -151,6 +151,7 @@ export default function App() {
       searchVersion.current++;
     };
   }, [term, scope, category, company, offset, includeDeleted, regex, page, revision, snapshot?.storage.ready]);
+
   async function run(work: () => Promise<void>) {
     setWorking(true);
     setError('');
@@ -165,6 +166,7 @@ export default function App() {
       setWorking(false);
     }
   }
+
   function select(a: SearchHit) {
     selectionVersion.current++;
     setSelected(a);
@@ -173,6 +175,7 @@ export default function App() {
     setDetailCategory(a.categoryId);
     setDeleteConfirm(false);
   }
+
   async function detail(id: number) {
     const version = ++selectionVersion.current;
     try {
@@ -182,8 +185,10 @@ export default function App() {
       setError((e as Error).message);
     }
   }
+
   const currentLibrary = snapshot?.libraries.find(l => l.id === snapshot.currentLibraryId);
   const queueItem = queue.find(q => q.id === queueId) || queue.find(q => q.status !== 'done');
+
   async function enqueue(paths: string[]) {
     if (!paths.length) return;
     if (!currentLibrary) {
@@ -220,9 +225,11 @@ export default function App() {
       }
     });
   }
+
   function updateQueue(id: string, update: (q: QueueItem) => QueueItem) {
     setQueue(current => current.map(q => q.id === id ? update(q) : q));
   }
+
   async function commitQueue(q: QueueItem) {
     let value;
     try {
@@ -262,6 +269,7 @@ export default function App() {
       }
     });
   }
+
   function suggestCategory(name: string, categories: Category[], set: (id: number) => void, edited: boolean) {
     const c = categories.find(c => c.name === name);
     if (!c) {
@@ -270,7 +278,9 @@ export default function App() {
     }
     if (!edited) set(c.id);
   }
+
   const categoriesFor = (id: number): Category[] => snapshot?.categories.filter(c => c.libraryId === id) || [];
+
   async function open(a: Asset, locate = false) {
     try {
       await (locate ? window.electronAPI.locateAsset(a.id) : window.electronAPI.openAsset(a.id));
@@ -281,6 +291,7 @@ export default function App() {
       await refresh();
     }
   }
+
   async function openIndexed(file: IndexedFile, locate = false) {
     try {
       await (locate ? window.electronAPI.locateIndexedFile(file.id) : window.electronAPI.openIndexedFile(file.id));
@@ -288,6 +299,7 @@ export default function App() {
       setError((e as Error).message);
     }
   }
+
   const total = page === 'legacy' ? legacy.total : results.total;
   return <div className="app" onDragOver={e => {
     if (e.dataTransfer.types.includes('Files')) {

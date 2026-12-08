@@ -41,6 +41,7 @@ export default function IndexedFilesPanel({
       clearTimeout(timer);
     };
   }, [asset.id, term, offset, regex]);
+
   async function open(file: IndexedFile, locate = false) {
     setError('');
     try {
@@ -49,6 +50,7 @@ export default function IndexedFilesPanel({
       setError((e as Error).message);
     }
   }
+
   return <div className="modal-backdrop"><section className="modal indexed-files-panel">
     <div className="row between"><div><h2>文件夹内文件</h2><p>{asset.libraryName} / {asset.categoryName} / {asset.fileName}</p></div><button onClick={onClose}>关闭</button></div>
     <input aria-label="搜索文件夹内文件" placeholder="按内部文件名或相对路径查找；留空查看全部" value={term} onChange={e => {

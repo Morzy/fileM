@@ -50,6 +50,7 @@ export default function MetadataEditor({
   useEffect(() => () => {
     if (active.current) window.electronAPI.cancelAnalysis(active.current);
   }, []);
+
   function field(key: keyof Metadata, value: string) {
     onChange(current => ({
       ...current,
@@ -59,6 +60,7 @@ export default function MetadataEditor({
       }
     }));
   }
+
   async function analyze() {
     try {
       readDraft(draft);
@@ -98,6 +100,7 @@ export default function MetadataEditor({
       }
     }
   }
+
   let invalidJson = false;
   try {
     readDraft(draft);

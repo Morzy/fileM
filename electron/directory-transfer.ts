@@ -10,6 +10,7 @@ const identity = (s: Identity): Identity => ({
 });
 const sameFile = (a: Identity, b: Identity): boolean => a.dev === b.dev && a.ino === b.ino;
 const unchanged = (a: Identity, b: Identity): boolean => sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
+
 async function inspect(p: string): Promise<Stats | undefined> {
   try {
     const s = await fs.lstat(p);
@@ -20,6 +21,7 @@ async function inspect(p: string): Promise<Stats | undefined> {
     throw e;
   }
 }
+
 async function safePath(root: string, relativePath: string): Promise<string> {
   const p = path.resolve(root, ...relativePath.split('/'));
   const relative = path.relative(root, p);
@@ -27,6 +29,7 @@ async function safePath(root: string, relativePath: string): Promise<string> {
   if (path.relative(path.dirname(p), await fs.realpath(path.dirname(p))) !== '') throw new Error('文件夹内部目录已被重定向');
   return p;
 }
+
 export async function scanDirectoryAsset(root: string, check = () => {}): Promise<DirectoryEntry[]> {
   const rootStat = await inspect(root);
   if (!rootStat?.isDirectory() || path.relative(root, await fs.realpath(root)) !== '') throw new Error('文件夹不存在或已被重定向');
@@ -56,6 +59,7 @@ export async function scanDirectoryAsset(root: string, check = () => {}): Promis
 }
 export class DirectoryTransfer {
   constructor(private save: (task: FileTask, stage?: FileTask['stage']) => Promise<void>, private check: () => void, private digest: (p: string) => Promise<string>, private sync: (p: string) => Promise<void>) {}
+
   private async saveEntry(task: FileTask, entry: DirectoryEntry): Promise<void> {
     await dataStore.request({
       operation: 'taskEntrySave',
@@ -63,6 +67,7 @@ export class DirectoryTransfer {
       entry
     });
   }
+
   async verifySource(task: FileTask): Promise<void> {
     const root = await inspect(task.source);
     if (!root?.isDirectory() || !unchanged(root, task.sourceIdentity)) throw new Error('源文件夹已变更，请重新准备导入');
@@ -74,6 +79,7 @@ export class DirectoryTransfer {
       if (!before || before.kind !== e.kind || !unchanged(before.sourceIdentity, e.sourceIdentity)) throw new Error('源文件夹内资料已变更：' + e.relativePath);
     }
   }
+
   async create(task: FileTask): Promise<void> {
     await this.verifySource(task);
     await fs.mkdir(task.target); // Exclusive: an existing folder is never merged or overwritten.
@@ -165,6 +171,7 @@ export class DirectoryTransfer {
     await this.verify(task, true);
     await this.save(task, 'ready');
   }
+
   async verify(task: FileTask, exact = false): Promise<void> {
     const root = await inspect(task.target);
     if (!root?.isDirectory() || !task.targetIdentity || !sameFile(root, task.targetIdentity)) throw new Error('目标文件夹缺失或已被替换');
@@ -180,6 +187,7 @@ export class DirectoryTransfer {
       if (current.length !== task.entries.length) throw new Error('目标文件夹出现未登记内容，保留源文件等待检查');
     }
   }
+
   async removeTarget(task: FileTask): Promise<void> {
     const root = await inspect(task.target);
     if (!root) return;
@@ -207,6 +215,7 @@ export class DirectoryTransfer {
     await fs.rmdir(task.target);
     await this.sync(path.dirname(task.target));
   }
+
   async cleanupSource(task: FileTask): Promise<void> {
     await this.verify(task);
     const root = await inspect(task.source);

@@ -11,7 +11,9 @@
     "package:win": "electron-vite build && electron-builder --win",
     "test": "npm run build && node scripts/test.cjs",
     "typecheck": "tsc -p tsconfig.node.json --noEmit --incremental false --composite false && tsc -p tsconfig.web.json --noEmit --incremental false --composite false",
-    "test:ui": "npm run build && node scripts/ui-smoke.cjs"
+    "test:ui": "npm run build && node scripts/ui-smoke.cjs",
+    "lint": "eslint src electron electron.vite.config.ts",
+    "lint-fix": "npm run lint -- --fix"
   },
   "dependencies": {
     "@tanstack/react-table": "^8.20.0",
@@ -22,11 +24,13 @@
     "@types/node": "^20.0.0",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
+    "@typescript-eslint/parser": "^8.75.0",
     "@vitejs/plugin-react": "^4.3.0",
     "autoprefixer": "^10.4.0",
     "electron": "^33.3.0",
     "electron-builder": "^25.1.8",
     "electron-vite": "^2.3.0",
+    "eslint": "^10.16.0",
     "postcss": "^8.4.0",
     "tailwindcss": "^3.4.0",
     "typescript": "^5.6.0",

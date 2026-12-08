@@ -7,6 +7,7 @@ import { type Asset, type AssetInput, type Category, type FileTask, type Identit
 import { DirectoryTransfer, scanDirectoryAsset } from './directory-transfer';
 const ignored = new Set(['.DS_Store', 'desktop.ini', 'Thumbs.db']);
 const terminal = new Set(['done', 'failed', 'cancelled']);
+
 function identity(s: {
   dev: number;
   ino: number;
@@ -20,16 +21,20 @@ function identity(s: {
     mtimeMs: s.mtimeMs
   };
 }
+
 function sameFile(a: Identity, b: Identity): boolean {
   return a.dev === b.dev && a.ino === b.ino;
 }
+
 function unchanged(a: Identity, b: Identity): boolean {
   return sameFile(a, b) && a.size === b.size && a.mtimeMs === b.mtimeMs;
 }
+
 function within(root: string, target: string): boolean {
   const r = path.relative(root, target);
   return r !== '' && r !== '..' && !r.startsWith('..' + path.sep) && !path.isAbsolute(r);
 }
+
 async function stat(p: string): Promise<Identity | undefined> {
   try {
     const s = await fs.lstat(p);
@@ -40,6 +45,7 @@ async function stat(p: string): Promise<Identity | undefined> {
     throw e;
   }
 }
+
 async function syncDirectory(directory: string): Promise<void> {
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
@@ -53,6 +59,7 @@ async function syncDirectory(directory: string): Promise<void> {
     await handle?.close();
   }
 }
+
 export class LibraryService {
   currentLibraryId: number | null = null;
   busy = false;
@@ -60,7 +67,9 @@ export class LibraryService {
   private cancelled = false;
   private running: Promise<unknown> | null = null;
   private directoryTransfer = new DirectoryTransfer((task, stage) => this.save(task, stage), () => this.checkCancelled(), p => this.digest(p), syncDirectory);
+
   constructor(private trash: (p: string) => Promise<void>, private notify: (task: FileTask) => void = () => {}) {}
+
   private async exclusive<T>(work: () => Promise<T>): Promise<T> {
     if (this.busy) throw new Error('文件操作正在进行，请等待完成');
     this.busy = true;
@@ -75,15 +84,19 @@ export class LibraryService {
       this.cancelled = false;
     }
   }
+
   async waitForIdle(): Promise<void> {
     await this.running?.catch(() => {});
   }
+
   cancel(id: string): void {
     if (id === this.activeId) this.cancelled = true;
   }
+
   private checkCancelled(): void {
     if (this.cancelled) throw new Error('操作已取消，源文件保留');
   }
+
   async libraries(): Promise<Library[]> {
     const libs = await dataStore.request<Library[]>({
       operation: 'libraries'
@@ -106,6 +119,7 @@ export class LibraryService {
       }
     }));
   }
+
   async snapshot(): Promise<AppSnapshot> {
     const storage = await dataStore.getStorageInfo();
     if (!storage.ready) return {
@@ -130,6 +144,7 @@ export class LibraryService {
       busy: this.busy
     };
   }
+
   async switchLibrary(id: number): Promise<void> {
     if (this.busy) throw new Error('文件操作进行时不能切换资料库');
     positiveId(id);
@@ -137,6 +152,7 @@ export class LibraryService {
     if (this.busy) throw new Error('文件操作进行时不能切换资料库');
     this.currentLibraryId = id;
   }
+
   async createLibrary(root: string, name: string): Promise<Library> {
     return this.exclusive(async () => {
       if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('请选择绝对路径的资料库目录');
@@ -172,6 +188,7 @@ export class LibraryService {
       }
     });
   }
+
   async addCategory(libraryId: number, label: string): Promise<Category> {
     return this.exclusive(async () => {
       const l = await this.library(libraryId);
@@ -195,6 +212,7 @@ export class LibraryService {
       }
     });
   }
+
   private async library(id: number): Promise<Library> {
     positiveId(id);
     const l = (await this.libraries()).find(l => l.id === id);
@@ -204,6 +222,7 @@ export class LibraryService {
     if (path.relative(l.root, await fs.realpath(l.root)) !== '') throw new Error('资料库根目录已被重定向，请检查目录');
     return l;
   }
+
   private async checkedPath(libraryId: number, relativePath: string): Promise<string> {
     const l = await this.library(libraryId);
     if (typeof relativePath !== 'string' || path.isAbsolute(relativePath)) throw new Error('无效的资产路径');
@@ -216,6 +235,7 @@ export class LibraryService {
     if (path.relative(path.dirname(target), parent) !== '') throw new Error('分类目录已被重定向');
     return target;
   }
+
   async asset(id: number): Promise<Asset> {
     const a = await dataStore.request<Asset | undefined>({
       operation: 'asset',
@@ -224,6 +244,7 @@ export class LibraryService {
     if (!a) throw new Error('文件记录不存在');
     return a;
   }
+
   async pathForAsset(id: number): Promise<string> {
     const a = await this.asset(id);
     if (a.state === 'deleted') throw new Error('文件已移入回收站');
@@ -245,6 +266,7 @@ export class LibraryService {
     });
     return p;
   }
+
   async pathForIndexedFile(id: number): Promise<string> {
     const file = await dataStore.request<IndexedFile | undefined>({
       operation: 'indexedFile',
@@ -265,6 +287,7 @@ export class LibraryService {
     if (!s.isFile() || s.isSymbolicLink()) throw new Error('内部路径不是普通文件，请更新索引');
     return target;
   }
+
   async refreshFolderIndex(id: number): Promise<Asset> {
     return this.exclusive(async () => {
       const a = await this.asset(id);
@@ -279,6 +302,7 @@ export class LibraryService {
       });
     });
   }
+
   async prepare(libraryId: number, sources: string[]): Promise<PreparedImport[]> {
     await this.library(libraryId);
     if (!Array.isArray(sources) || sources.length > 1000) throw new Error('一次最多选择 1000 个文件或文件夹');
@@ -326,6 +350,7 @@ export class LibraryService {
     }
     return result.filter(item => !result.some(parent => parent !== item && parent.kind === 'directory' && within(parent.source, item.source)));
   }
+
   async edit(id: number, value: Metadata): Promise<Asset> {
     if (this.busy) throw new Error('请等待文件操作完成后修改信息');
     return dataStore.request({
@@ -334,6 +359,7 @@ export class LibraryService {
       metadata: metadata(value)
     });
   }
+
   private async save(task: FileTask, stage?: FileTask['stage'], error?: string): Promise<void> {
     if (stage) task.stage = stage;
     task.error = error;
@@ -349,6 +375,7 @@ export class LibraryService {
       entries: undefined
     });
   }
+
   private async digest(p: string): Promise<string> {
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(p)) {
@@ -357,6 +384,7 @@ export class LibraryService {
     }
     return hash.digest('hex');
   }
+
   async importFile(libraryId: number, source: string, categoryId: number, value: Metadata, taskId = randomUUID(), options: ImportOptions = {}): Promise<Asset> {
     if (!object(options) || options.skipImageIndex !== undefined && typeof options.skipImageIndex !== 'boolean') throw new Error('图片索引选项必须是布尔值');
     return this.exclusive(async () => {
@@ -367,6 +395,7 @@ export class LibraryService {
       return this.transfer('import', libraryId, p.source, categoryId, p.fileName, metadata(value), undefined, taskId, options);
     });
   }
+
   async relocate(id: number, categoryId: number, newName: string, taskId = randomUUID()): Promise<Asset> {
     return this.exclusive(async () => {
       const a = await this.asset(id);
@@ -376,6 +405,7 @@ export class LibraryService {
       return this.transfer(categoryId === a.categoryId ? 'rename' : 'move', a.libraryId, source, categoryId, newName, metadata(a), a, taskId);
     });
   }
+
   private async transfer(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, previous?: Asset, taskId = randomUUID(), options: ImportOptions = {}): Promise<Asset> {
     if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error('无效的任务 ID');
     if ((await dataStore.request<FileTask[]>({
@@ -436,6 +466,7 @@ export class LibraryService {
       return this.failed(task, error as Error);
     }
   }
+
   private async createDirectoryTarget(task: FileTask): Promise<void> {
     const original = task.asset.fileName,
       category = task.asset.relativePath.split('/')[0];
@@ -461,6 +492,7 @@ export class LibraryService {
     }
     throw new Error('同名文件夹过多，无法分配目标名称');
   }
+
   private async createTarget(task: FileTask): Promise<void> {
     if (task.asset.kind === 'directory') return this.createDirectoryTarget(task);
     const original = task.asset.fileName;
@@ -540,6 +572,7 @@ export class LibraryService {
     }
     throw new Error('同名文件过多，无法分配目标名称');
   }
+
   private async verifyTarget(task: FileTask): Promise<void> {
     const target = await this.checkedPath(task.libraryId, task.asset.relativePath);
     if (target !== task.target) throw new Error('任务目标路径不一致');
@@ -550,6 +583,7 @@ export class LibraryService {
     const s = await stat(target);
     if (!s || !task.targetIdentity || !sameFile(s, task.targetIdentity) || !task.digest || (await this.digest(target)) !== task.digest) throw new Error('目标文件缺失或已变更，需人工检查');
   }
+
   private async finish(task: FileTask): Promise<Asset> {
     this.checkCancelled();
     await this.verifyTarget(task);
@@ -583,6 +617,7 @@ export class LibraryService {
     await this.cleanupSource(task);
     return this.asset(a.id);
   }
+
   private async cleanupSource(task: FileTask): Promise<void> {
     try {
       await this.verifyTarget(task);
@@ -611,6 +646,7 @@ export class LibraryService {
       await this.save(task, 'pending-cleanup', (e as Error).message);
     }
   }
+
   private async failed(task: FileTask, error: Error): Promise<never> {
     // A lost database reply may still represent a committed transaction.
     let persisted: FileTask | undefined;
@@ -644,6 +680,7 @@ export class LibraryService {
     }
     throw error;
   }
+
   async delete(id: number): Promise<void> {
     return this.exclusive(async () => {
       const a = await this.asset(id),
@@ -678,6 +715,7 @@ export class LibraryService {
       }
     });
   }
+
   async recover(onlyId?: string): Promise<void> {
     return this.exclusive(async () => {
       const tasks = await dataStore.request<FileTask[]>({

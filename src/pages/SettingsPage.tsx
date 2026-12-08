@@ -24,6 +24,7 @@ export default function SettingsPage({
       setModel(c.model);
     }).catch(e => onError(e.message));
   }, []);
+
   async function save() {
     setSaving(true);
     setMessage('');
@@ -44,6 +45,7 @@ export default function SettingsPage({
       setSaving(false);
     }
   }
+
   return <div className="settings-content">
     <h2>设置</h2>
     <section className="card"><h3>本地数据</h3><p>资料信息以 JSONL 文本保存在本机，实际文件保存在各自的资料库目录中。</p><code>{snapshot.storage.dataPath}</code><p>{snapshot.storage.totalRecords.toLocaleString()} 个文件 · {snapshot.storage.legacyRecords.toLocaleString()} 条旧索引</p><button onClick={() => {

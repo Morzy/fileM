@@ -30,16 +30,20 @@ const initialCounters = (): Counters => ({
   file: 0,
   legacy: 0
 });
+
 function validCounters(value: unknown): value is Counters {
   return object(value) && Object.keys(initialCounters()).every(k => Number.isSafeInteger(value[k]) && Number(value[k]) >= 0);
 }
+
 function validateChange(value: unknown): asserts value is RecordChange {
   if (!object(value) || !recordTypes.includes(value.type as RecordType) || !(typeof value.id === 'string' && value.id.length > 0 || Number.isSafeInteger(value.id) && Number(value.id) > 0) || value.delete !== true && !object(value.data)) throw new Error('JSONL 记录格式错误');
   if ((value.type === 'task' || value.type === 'task-entry') !== (typeof value.id === 'string')) throw new Error('JSONL 记录 ID 类型错误');
 }
+
 function checksum(value: Omit<Transaction, 'checksum'>): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
+
 async function syncDirectory(directory: string): Promise<void> {
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
@@ -51,6 +55,7 @@ async function syncDirectory(directory: string): Promise<void> {
     await handle?.close();
   }
 }
+
 async function lines(file: string, visit: (text: string, line: number) => void, allowFinalLine: boolean): Promise<{
   completeBytes: number;
   tailBytes: number;
@@ -95,6 +100,7 @@ async function lines(file: string, visit: (text: string, line: number) => void, 
     tailBytes: length
   };
 }
+
 export class JsonlStore {
   readonly records = new Map<RecordType, Map<string, unknown>>(recordTypes.map(t => [t, new Map()]));
   counters = initialCounters();
@@ -107,25 +113,31 @@ export class JsonlStore {
   private pending: Promise<void> = Promise.resolve();
   private failure = '';
   private closed = false;
+
   constructor(readonly dataPath: string) {
     this.journalPath = path.join(path.dirname(dataPath), 'journal.jsonl');
     this.lockPath = path.join(path.dirname(dataPath), '.storage.lock');
   }
+
   assertHealthy(): void {
     if (this.failure) throw new Error(this.failure);
     if (this.closed || !this.journal) throw new Error('JSONL 存储未就绪');
   }
+
   get<T>(type: RecordType, id: number | string): T | undefined {
     return this.records.get(type)!.get(String(id)) as T | undefined;
   }
+
   values<T>(type: RecordType): T[] {
     return Array.from(this.records.get(type)!.values()) as T[];
   }
+
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = this.pending.then(work);
     this.pending = result.then(() => {}, () => {});
     return result;
   }
+
   private async acquireLock(): Promise<void> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -172,6 +184,7 @@ export class JsonlStore {
     }
     throw new Error('无法取得 JSONL 存储锁');
   }
+
   private async releaseLock(): Promise<void> {
     if (!this.lockIdentity) return;
     const identity = this.lockIdentity;
@@ -184,6 +197,7 @@ export class JsonlStore {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
     }
   }
+
   async load(): Promise<void> {
     if (this.journal || this.closed) throw new Error('JSONL 存储已初始化或关闭');
     await fs.mkdir(path.dirname(this.dataPath), {
@@ -262,6 +276,7 @@ export class JsonlStore {
       throw e;
     }
   }
+
   private apply(changes: RecordChange[], counters: Counters, sequence: number): void {
     for (const change of changes) {
       if (change.delete) this.records.get(change.type)!.delete(String(change.id));else this.records.get(change.type)!.set(String(change.id), change.data);
@@ -271,6 +286,7 @@ export class JsonlStore {
     };
     this.sequence = sequence;
   }
+
   async commit(changes: RecordChange[], counters: Counters = this.counters): Promise<void> {
     return this.serialize(async () => {
       this.assertHealthy();
@@ -303,6 +319,7 @@ export class JsonlStore {
       this.apply(changes, counters, body.sequence);
     });
   }
+
   private async writeSnapshot(): Promise<void> {
     const temporary = this.dataPath + '.' + randomUUID() + '.tmp';
     try {
@@ -338,6 +355,7 @@ export class JsonlStore {
       throw e;
     }
   }
+
   async compact(): Promise<void> {
     return this.serialize(async () => {
       this.assertHealthy();
@@ -346,6 +364,7 @@ export class JsonlStore {
       await this.journal!.sync();
     });
   }
+
   async close(compact = true): Promise<void> {
     await this.pending;
     try {

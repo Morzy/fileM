@@ -15,6 +15,7 @@ let quitting = false;
 const service = new LibraryService(p => shell.trashItem(p), task => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('task:progress', task);
 });
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -34,6 +35,7 @@ function createWindow(): void {
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   if (process.env.NODE_ENV === 'development' && process.env.ELECTRON_RENDERER_URL) mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);else mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
 }
+
 const locked = app.requestSingleInstanceLock();
 if (!locked) app.quit();else {
   app.on('second-instance', () => {
@@ -79,9 +81,11 @@ app.on('before-quit', event => {
   llm?.cancelAll();
   void service.waitForIdle().then(() => dataStore.close()).catch(error => console.error('关闭本地 JSONL 存储失败', error)).finally(() => app.quit());
 });
+
 function trusted(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): void {
   if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('不可信的请求来源');
 }
+
 function handle(channel: string, callback: (...args: any[]) => unknown): void {
   ipcMain.handle(channel, (event, ...args) => {
     trusted(event);
@@ -90,6 +94,7 @@ function handle(channel: string, callback: (...args: any[]) => unknown): void {
     return callback(...args);
   });
 }
+
 handle('library:snapshot', async () => ({
   ...(await service.snapshot()),
   error: initializationError || undefined

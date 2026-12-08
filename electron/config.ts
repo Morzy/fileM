@@ -22,7 +22,9 @@ export class ConfigStore {
   };
   private sessionKey = '';
   private pending: Promise<void> = Promise.resolve();
+
   constructor(private file: string, private vault: KeyVault) {}
+
   async load(): Promise<void> {
     try {
       const value: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
@@ -37,9 +39,11 @@ export class ConfigStore {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('读取 config.json 失败：' + (e as Error).message);
     }
   }
+
   get currentLibraryId(): number | null {
     return this.value.currentLibraryId;
   }
+
   private async persist(value: SavedConfig): Promise<void> {
     await fs.mkdir(path.dirname(this.file), {
       recursive: true
@@ -60,17 +64,20 @@ export class ConfigStore {
       throw e;
     }
   }
+
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = this.pending.then(work);
     this.pending = result.then(() => {}, () => {});
     return result;
   }
+
   async setCurrentLibrary(id: number | null): Promise<void> {
     await this.serialize(() => this.persist({
       ...this.value,
       currentLibraryId: id
     }));
   }
+
   info(): LLMConfig {
     return {
       baseUrl: this.value.baseUrl,
@@ -79,6 +86,7 @@ export class ConfigStore {
       keyStorage: this.sessionKey ? 'session' : this.value.encryptedKey ? 'encrypted' : 'none'
     };
   }
+
   key(): string {
     if (this.sessionKey) return this.sessionKey;
     if (!this.value.encryptedKey) return '';
@@ -89,9 +97,11 @@ export class ConfigStore {
       throw new Error('无法解密已保存的密钥，请重新输入或清除密钥');
     }
   }
+
   async update(settings: LLMSettings): Promise<LLMConfig> {
     return this.serialize(() => this.updateNow(settings));
   }
+
   private async updateNow(settings: LLMSettings): Promise<LLMConfig> {
     if (!object(settings) || typeof settings.baseUrl !== 'string' || typeof settings.model !== 'string') throw new Error('模型配置格式错误');
     let url: URL;
