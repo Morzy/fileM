@@ -80,6 +80,94 @@ async t => {
       assert.equal((await service.prepare(l2.id,[actual]))[0].existing.id,asset1.id)
       assert.equal((await service.importFile(l2.id,actual,await cat(l2.id,'其他'),m())).id,asset1.id)
     })
+    await t.test('same-filesystem moves rename without copying, hashing or syncing file contents',
+      // 验证同盘只更新路径，大文件保持身份且不读取内容。
+      async () => {
+      // 禁止摘要与硬链接，确认同盘移动完全使用直接重命名。
+      const originalDigest=service.digest,originalLink=fs.link;
+      // 任意内容校验或硬链接操作都说明没有走直接移动。
+      const forbidden=async () => {
+        // 测试必须在读取大文件内容之前失败。
+        throw new Error('同盘移动不应复制、硬链接或计算摘要');
+      };
+      service.digest=forbidden; fs.link=forbidden;
+      try {
+        // 使用稀疏大文件验证容量与文件身份在移动后完全保持。
+        const src=await source('同盘直接移动.bin',''); await fs.truncate(src,2*1024**3); const before=idOf(await fs.stat(src));
+        const categoryId=await cat(l1.id,'其他'),taskId=randomUUID(),a=await service.importFile(l1.id,src,categoryId,m(),taskId);
+        assert.equal(await exists(src),false); assert.deepEqual(idOf(await fs.stat(await service.pathForAsset(a.id))),before);
+        const task=await storage.request({ operation:'taskDetail',id:taskId }); assert.equal(task.transferMode,'rename'); assert.equal(task.stage,'done'); assert.equal(task.digest,undefined);
+        // 同盘改名同样无需摘要，遇到已有同名文件只增加显示名称后缀。
+        await fs.writeFile(path.join(l1.root,'其他','不能覆盖.bin'),'existing');
+        const changed=await service.relocate(a.id,categoryId,'不能覆盖.bin'); assert.equal(changed.fileName,'不能覆盖 (1).bin'); assert.equal(await fs.readFile(path.join(l1.root,'其他','不能覆盖.bin'),'utf8'),'existing'); assert.deepEqual(idOf(await fs.stat(await service.pathForAsset(a.id))),before);
+      } finally {
+        // 恢复摘要和硬链接接口，供跨盘及历史任务测试使用。
+        service.digest=originalDigest; fs.link=originalLink;
+      }
+    });
+    await t.test('rename commit failures restore sources and permission errors never trigger copying',
+      // 验证提交失败能回退同盘移动，权限错误不能伪装为跨盘复制。
+      async () => {
+      // 在文件已移动后拒绝事务提交，源文件必须自动恢复。
+      const originalRequest=storage.request,categoryId=await cat(l1.id,'其他'),src=await source('同盘提交失败.txt','restore');
+      // 模拟存储端拒绝当前文件的提交。
+      storage.request=async command => {
+        // 只让当前任务在资料提交前失败。
+        if(command.operation==='commit' && command.task.asset.fileName==='同盘提交失败.txt') throw new Error('模拟资料提交失败');
+        return originalRequest(command);
+      };
+      try { await assert.rejects(service.importFile(l1.id,src,categoryId,m()),/模拟资料提交失败/); } finally { storage.request=originalRequest; }
+      assert.equal(await fs.readFile(src,'utf8'),'restore'); assert.equal(await exists(path.join(l1.root,'其他','同盘提交失败.txt')),false); assert.equal((await search({ term:'同盘提交失败' })).total,0);
+      // 权限拒绝时撤销空占位并保留来源，不尝试复制绕过权限错误。
+      const originalRename=fs.rename,originalDigest=service.digest,denied=await source('同盘权限拒绝.txt','keep');
+      // 拒绝当前来源的重命名，模拟 Windows 文件被其他进程占用。
+      fs.rename=async (from,to) => {
+        // 仅当前来源返回权限错误。
+        if(path.basename(from)==='同盘权限拒绝.txt') throw Object.assign(new Error('文件被占用'),{ code:'EPERM' });
+        return originalRename(from,to);
+      };
+      // 若错误地退回复制并校验，测试会明确失败。
+      service.digest=async () => {
+        // 权限错误不能启动副本摘要计算。
+        throw new Error('权限错误不应退回复制');
+      };
+      try { await assert.rejects(service.importFile(l1.id,denied,categoryId,m()),/文件被占用/); } finally { fs.rename=originalRename; service.digest=originalDigest; }
+      assert.equal(await fs.readFile(denied,'utf8'),'keep'); assert.equal(await exists(path.join(l1.root,'其他','同盘权限拒绝.txt')),false);
+    });
+    await t.test('rename restarts recover reservations, completed moves and interrupted rollback without overwrites',
+      // 验证重命名前后中断和回退中断都保留数据，并保护未知目标及重新出现的来源。
+      async () => {
+      // 创建同盘任务，分别模拟尚未移动、只保留名称和已完成移动。
+      const untouched=await planned('直接恢复计划.txt'); untouched.transferMode='rename';
+      const reserved=await planned('直接恢复占位.txt'); reserved.transferMode='rename'; await fs.writeFile(reserved.target,''); reserved.reservationIdentity=idOf(await fs.stat(reserved.target));
+      const moved=await planned('直接恢复已移动.txt'); moved.transferMode='rename'; await fs.writeFile(moved.target,''); moved.reservationIdentity=idOf(await fs.stat(moved.target));
+      for(const task of [untouched,reserved,moved]) await storage.request({ operation:'taskSave',task });
+      await fs.rename(moved.source,moved.target); await fs.writeFile(moved.source,'原位置后续新增');
+      // 回退已经开始时只恢复源位置，不重新提交用户取消的移动。
+      const rollback=await planned('直接恢复回退.txt'); rollback.source=await fs.realpath(rollback.source); rollback.transferMode='rename'; await fs.rename(rollback.source,rollback.target); await fs.writeFile(rollback.source,''); rollback.rollbackIdentity=idOf(await fs.stat(rollback.source)); await storage.request({ operation:'taskSave',task:rollback });
+      // 未知的同名目标不能被重命名覆盖或清理。
+      const unknown=await planned('直接恢复未知.txt'); unknown.transferMode='rename'; await fs.writeFile(unknown.target,'外部已有文件'); await storage.request({ operation:'taskSave',task:unknown });
+      await storage.close(); await storage.initialize(dataPath); await service.recover();
+      for(const task of [untouched,reserved,moved]) { assert.equal(await fs.readFile(task.target,'utf8'),'完整视频内容'); assert.equal((await search({ term:task.asset.fileName })).total,1); }
+      assert.equal(await fs.readFile(moved.source,'utf8'),'原位置后续新增'); assert.equal(await fs.readFile(rollback.source,'utf8'),'完整视频内容'); assert.equal(await exists(rollback.target),false); assert.equal((await search({ term:rollback.asset.fileName })).total,0);
+      assert.ok(await exists(unknown.source)); assert.equal(await fs.readFile(unknown.target,'utf8'),'外部已有文件'); assert.equal((await storage.request({ operation:'tasks' })).find(
+        // 查找无法确认归属的目标任务。
+        task => {
+          // 使用任务 ID 定位恢复结果。
+          return task.id===unknown.id;
+        }).stage,'needs-review');
+      // 已提交但回包丢失时不能回退数据，恢复也不能删除源位置新文件。
+      const lost=await source('同盘回包丢失.txt','committed'),original=storage.request;
+      // 提交成功后模拟调用者没有收到响应。
+      storage.request=async command => {
+        // 真实事务先写入，随后只丢弃当前导入的回包。
+        const result=await original(command);
+        if(command.operation==='commit' && command.task.asset.fileName==='同盘回包丢失.txt') throw new Error('同盘回包丢失');
+        return result;
+      };
+      try { await assert.rejects(service.importFile(l1.id,lost,await cat(l1.id,'其他'),m()),/回包丢失/); } finally { storage.request=original; }
+      assert.equal(await exists(lost),false); await fs.writeFile(lost,'new source'); await service.recover(); const hit=await search({ term:'同盘回包丢失.txt' }); assert.equal(hit.total,1); assert.equal(hit.rows[0].state,'active'); assert.equal(await fs.readFile(lost,'utf8'),'new source'); assert.equal(await fs.readFile(await service.pathForAsset(hit.rows[0].id),'utf8'),'committed');
+    });
     await t.test('Windows copies and historical directory hard links use writable sync handles',
       // 模拟 Windows 拒绝只读句柄同步，验证文件与历史目录搬运均可正常完成。
       async () => {
@@ -197,9 +285,21 @@ async t => {
       await service.delete(moved.id); assert.equal((await service.asset(moved.id)).state,'deleted'); await assert.rejects(service.pathForAsset(moved.id),/回收站/)
       assert.equal((await search({ term:'新名字' })).total,0); assert.equal((await search({ term:'新名字',includeDeleted:true })).total,1)
     })
-    await t.test('cancel during transfer keeps source and removes only the owned target; busy blocks switching',async () => {
+    await t.test('cancel during transfer keeps source and removes only the owned target; busy blocks switching',
+      // 就绪阶段取消直接移动后回退来源，任务期间仍阻止切换资料库。
+      async () => {
+      // 移动就绪但未提交时模拟用户取消。
       let cancelledService
-      cancelledService = new LibraryService(async () => {},task => { if (task.stage === 'ready') cancelledService.cancel(task.id) })
+      cancelledService = new LibraryService(
+        // 取消测试不操作回收站。
+        async () => {
+          // 保留源文件。
+        },
+        // 目标已移动时取消以覆盖回退分支。
+        task => {
+          // 在提交前取消，要求恢复原位置。
+          if(task.stage==='ready') cancelledService.cancel(task.id);
+        })
       const src = await source('取消.bin',Buffer.alloc(2*1024*1024,42))
       const transfer = cancelledService.importFile(l1.id,src,await cat(l1.id,'其他'),m())
       await assert.rejects(cancelledService.switchLibrary(l2.id),/切换/)

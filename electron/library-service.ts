@@ -927,19 +927,17 @@ export class LibraryService {
       await this.checkedPath(task.libraryId, task.asset.relativePath);
       if (task.transferMode === 'rename') {
         await this.rollbackRename(task);
-        await this.save(task, this.cancelled ? 'cancelled' : 'failed', error.message);
-        throw error;
-      }
-      if (task.asset.kind === 'directory') await this.directoryTransfer.removeTarget(task);
-      const target = task.asset.kind === 'directory' ? undefined : await stat(task.target);
-      if (target) {
-        if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) throw new Error('目标归属无法确认，保留文件等待人工检查');
-        await fs.unlink(task.target);
+      } else {
+        if (task.asset.kind === 'directory') await this.directoryTransfer.removeTarget(task);
+        const target = task.asset.kind === 'directory' ? undefined : await stat(task.target);
+        if (target) {
+          if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) throw new Error('目标归属无法确认，保留文件等待人工检查');
+          await fs.unlink(task.target);
+        }
       }
       await this.save(task, this.cancelled ? 'cancelled' : 'failed', error.message);
     } catch (cleanup) {
-      // 回退成功后的原错误直接返回；回退受阻时保留文件并标记需检查。
-      if (cleanup === error && ['cancelled', 'failed'].includes(task.stage)) throw error;
+      // 回退或清理受阻时保留文件，并记录需要检查的具体原因。
       await this.save(task, 'needs-review', error.message + '；' + (cleanup as Error).message);
     }
     throw error;
