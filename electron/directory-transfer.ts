@@ -104,11 +104,14 @@ export class DirectoryTransfer {
     }
   }
 
+  // 按持久化清单创建完整目标目录，Windows 使用可写句柄同步文件后校验内容。
   async create(task: FileTask): Promise<void> {
+    // 创建目标前核验源目录，禁止合并已有文件夹。
     await this.verifySource(task);
     await fs.mkdir(task.target); // Exclusive: an existing folder is never merged or overwritten.
     task.targetIdentity = identity((await inspect(task.target))!);
     await this.save(task, 'target-created');
+    // 初始化进度和清单状态，保证恢复时只处理本任务拥有的目标。
     const entries = task.entries!;
     task.progress = {
       completed: 0,
@@ -122,6 +125,7 @@ export class DirectoryTransfer {
         await this.saveEntry(task, e);
       }
     }
+    // 先创建父目录，再按清单转移普通文件。
     const directories = entries.filter(e => e.kind === 'directory').sort((a, b) => a.relativePath.split('/').length - b.relativePath.split('/').length);
     for (const e of directories) {
       this.check();
@@ -131,6 +135,7 @@ export class DirectoryTransfer {
       await this.saveEntry(task, e);
     }
     for (const e of entries.filter(e => e.kind === 'file')) {
+      // 每个文件转移前检查取消状态及源文件身份。
       this.check();
       const source = await safePath(task.source, e.relativePath),
         target = await safePath(task.target, e.relativePath);
@@ -138,6 +143,7 @@ export class DirectoryTransfer {
       if (!before?.isFile() || !unchanged(before, e.sourceIdentity)) throw new Error('源文件已变更：' + e.relativePath);
       let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
       try {
+        // 优先使用硬链接；跨盘或不支持硬链接时以独占创建方式复制。
         try {
           await fs.link(source, target);
         } catch (error) {
@@ -145,9 +151,11 @@ export class DirectoryTransfer {
           if (!['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(code || '')) throw error;
           handle = await fs.open(target, 'wx');
         }
+        // 保存目标归属，避免中断恢复时误删外部文件。
         e.targetIdentity = identity(handle ? await handle.stat() : (await inspect(target))!);
         await this.saveEntry(task, e);
         if (handle) {
+          // 分块复制并同步目标数据，任何读取或写入异常都保留源文件。
           const reader = await fs.open(source, 'r');
           try {
             const buffer = Buffer.alloc(1024 * 1024);
@@ -164,18 +172,22 @@ export class DirectoryTransfer {
             }
             await handle.sync();
           } finally {
+            // 无论复制是否成功，都释放源文件句柄。
             await reader.close();
           }
           await handle.close();
           handle = undefined;
         } else {
-          const file = await fs.open(target, 'r');
+          // Windows 同步需要写权限且 r+ 不截断内容；其他平台保留只读同步权限。
+          const file = await fs.open(target, process.platform === 'win32' ? 'r+' : 'r');
           try {
             await file.sync();
           } finally {
+            // 避免同步失败时留下影响文件清理的打开句柄。
             await file.close();
           }
         }
+        // 核验文件内容及源身份，记录成功转移的文件进度。
         e.digest = await this.digest(source);
         if (e.digest !== (await this.digest(target))) throw new Error('内部文件内容校验失败：' + e.relativePath);
         const after = await inspect(source);
@@ -185,9 +197,11 @@ export class DirectoryTransfer {
         task.progress.completed++;
         if (task.progress.completed % 10 === 0 || task.progress.completed === task.progress.total) await this.save(task, 'target-created');
       } finally {
+        // 释放复制模式中可能尚未关闭的目标句柄。
         await handle?.close();
       }
     }
+    // 从子目录到父目录同步目录变更，最终核验两端结构再标记就绪。
     for (const e of directories.reverse()) await this.sync(await safePath(task.target, e.relativePath));
     await this.sync(task.target);
     await this.sync(path.dirname(task.target));

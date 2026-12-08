@@ -80,6 +80,66 @@ async t => {
       assert.equal((await service.prepare(l2.id,[actual]))[0].existing.id,asset1.id)
       assert.equal((await service.importFile(l2.id,actual,await cat(l2.id,'其他'),m())).id,asset1.id)
     })
+    await t.test('Windows file sync requires writable handles for hard-link imports and directory transfers',
+      // 模拟 Windows 拒绝只读句柄同步，验证文件与历史目录搬运均可正常完成。
+      async () => {
+      // 保留真实文件操作，仅模拟 Windows FlushFileBuffers 的句柄权限限制。
+      const originalOpen=fs.open,platform=Object.getOwnPropertyDescriptor(process,'platform'); let synced=0,failSync=false;
+      // 在任意测试主机上选择 Windows 分支，模拟真实系统的同步权限要求。
+      Object.defineProperty(process,'platform',{ ...platform,value:'win32' });
+      // 为普通文件句柄注入同步权限检查，目录同步沿用真实实现。
+      fs.open=async (...args) => {
+        // 创建真实句柄，以继续验证文件内容和资源关闭行为。
+        const handle=await originalOpen(...args), stats=await handle.stat();
+        if(!stats.isFile()) return handle;
+        const originalSync=handle.sync;
+        // 只读句柄模拟 EPERM，可写句柄可另行模拟实际磁盘 I/O 失败。
+        handle.sync=async () => {
+          // Windows 的同步操作必须具备写权限，权限错误不能被忽略。
+          if(args[1]==='r') throw Object.assign(new Error('operation not permitted, fsync'),{ code:'EPERM',syscall:'fsync' });
+          if(failSync) throw Object.assign(new Error('模拟可写句柄同步失败'),{ code:'EIO',syscall:'fsync' });
+          synced++;
+          return originalSync.call(handle);
+        };
+        return handle;
+      };
+      try {
+        // 同盘硬链接导入和后续改名均需同步目标文件，且不截断其内容。
+        const src=await source('Windows同步权限.txt','sync contents'),categoryId=await cat(l1.id,'其他');
+        const a=await service.importFile(l1.id,src,categoryId,m()); assert.equal(await exists(src),false); assert.equal(await fs.readFile(await service.pathForAsset(a.id),'utf8'),'sync contents');
+        await service.relocate(a.id,categoryId,'Windows同步改名.txt'); assert.equal(await fs.readFile(await service.pathForAsset(a.id),'utf8'),'sync contents');
+        // 历史目录搬运使用相同的硬链接同步路径，仍需保持兼容。
+        const { scanDirectoryAsset,DirectoryTransfer }=require(path.join(runtime,'directory-transfer.js'));
+        const root=path.join(directory,'历史同步源'); await fs.mkdir(root); await fs.writeFile(path.join(root,'内部文件.txt'),'folder sync');
+        const canonical=await fs.realpath(root),sourceIdentity=idOf(await fs.stat(canonical));
+        const name='历史同步目标',task={ id:randomUUID(),kind:'import',libraryId:l1.id,source:canonical,target:path.join(l1.root,'其他',name),sourceIdentity,entries:await scanDirectoryAsset(canonical),stage:'planned',createdAt:new Date().toISOString(),asset:{ ...m(),kind:'directory',libraryId:l1.id,categoryId,relativePath:'其他/'+name,fileName:name,originalName:name,sourcePath:canonical,size:11,importedAt:new Date().toISOString(),modifiedAt:new Date(sourceIdentity.mtimeMs).toISOString(),state:'active' } };
+        await storage.request({ operation:'taskBegin',task });
+        const transfer=new DirectoryTransfer(
+          // 持久化目录任务状态，模拟真实搬运的恢复机制。
+          async (saved,stage) => {
+            // 同步当前阶段后交给存储层保存。
+            if(stage) saved.stage=stage;
+            await storage.request({ operation:'taskSave',task:saved });
+          },
+          // 此测试不触发用户取消。
+          () => {
+            // 允许目录搬运继续完成。
+          },digest,
+          // 目录同步不属于本次文件句柄权限测试。
+          async () => {
+            // 只验证普通文件的 fsync 权限限制。
+          });
+        await transfer.create(task); assert.equal(await fs.readFile(path.join(task.target,'内部文件.txt'),'utf8'),'folder sync'); assert.ok(synced>=3);
+        await storage.request({ operation:'taskSave',task:{ ...task,stage:'cancelled' } });
+        // 真正的同步错误必须中止导入并保留来源，不能为了兼容性吞掉异常。
+        failSync=true; const failed=await source('真实同步失败.txt','keep source');
+        await assert.rejects(service.importFile(l1.id,failed,categoryId,m()),/模拟可写句柄同步失败/); assert.ok(await exists(failed)); assert.equal(await exists(path.join(l1.root,'其他','真实同步失败.txt')),false); assert.equal((await search({ term:'真实同步失败' })).total,0);
+      } finally {
+        // 恢复文件打开接口和平台标识，避免影响其他导入与恢复测试。
+        fs.open=originalOpen;
+        Object.defineProperty(process,'platform',platform);
+      }
+    });
     await t.test('same-name collisions never overwrite; copy fallback validates contents',async () => {
       const categoryId = await cat(l1.id,'其他'), target = path.join(l1.root,'其他','同名.zip')
       await fs.writeFile(target,'原有文件')

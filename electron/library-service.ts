@@ -659,7 +659,9 @@ export class LibraryService {
     throw new Error('同名文件夹过多，无法分配目标名称');
   }
 
+  // 创建不覆盖已有内容的目标文件，Windows 使用可写句柄同步后校验；目录交给专用搬运流程。
   private async createTarget(task: FileTask): Promise<void> {
+    // 按资料类型选择文件或目录搬运，再确认源文件仍与任务计划一致。
     if (task.asset.kind === 'directory') return this.createDirectoryTarget(task);
     const original = task.asset.fileName;
     const ext = path.extname(original),
@@ -667,6 +669,7 @@ export class LibraryService {
     const category = task.asset.relativePath.split('/')[0];
     const source = await stat(task.source);
     if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件已变更，请重新导入');
+    // 逐个尝试目标名称，避免覆盖已有文件或资料记录。
     for (let suffix = 0; suffix < 100000; suffix++) {
       this.checkCancelled();
       const name = suffix ? filename(stem + ' (' + suffix + ')' + ext) : original;
@@ -681,6 +684,7 @@ export class LibraryService {
       await this.save(task, 'planned');
       let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
       try {
+        // 同盘优先创建硬链接，不支持硬链接时才独占创建复制目标。
         try {
           await fs.link(task.source, task.target);
         } catch (e) {
@@ -689,9 +693,11 @@ export class LibraryService {
           if (!['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(code || '')) throw e;
           handle = await fs.open(task.target, 'wx');
         }
+        // 保存目标归属，失败清理只能删除本任务创建的文件。
         task.targetIdentity = identity(handle ? await handle.stat() : await fs.lstat(task.target));
         await this.save(task, 'target-created');
         if (handle) {
+          // 复制模式分块读取和写入，允许用户取消并控制内存占用。
           const reader = await fs.open(task.source, 'r');
           try {
             const buffer = Buffer.alloc(1024 * 1024);
@@ -708,18 +714,22 @@ export class LibraryService {
             }
             await handle.sync();
           } finally {
+            // 即使复制或同步失败，也释放源文件读取句柄。
             await reader.close();
           }
           await handle.close();
           handle = undefined;
         } else {
-          const sync = await fs.open(task.target, 'r');
+          // Windows 同步需要写权限且 r+ 不截断内容；其他平台保留只读同步以支持只读源文件。
+          const sync = await fs.open(task.target, process.platform === 'win32' ? 'r+' : 'r');
           try {
             await sync.sync();
           } finally {
+            // 同步成功或失败都关闭目标句柄，避免影响后续移动和清理。
             await sync.close();
           }
         }
+        // 核验两端内容和源文件身份，确认目标完整后才能提交资料记录。
         this.checkCancelled();
         task.digest = await this.digest(task.source);
         if (task.digest !== (await this.digest(task.target))) throw new Error('文件内容校验失败，源文件保留');
@@ -727,12 +737,15 @@ export class LibraryService {
         if (!after || !unchanged(after, task.sourceIdentity)) throw new Error('复制期间源文件发生变化');
         task.targetIdentity = (await stat(task.target))!;
         await syncDirectory(path.dirname(task.target));
+        // 标记目标就绪，提交成功前始终保留源文件。
         await this.save(task, 'ready');
         return;
       } catch (e) {
+        // 名称冲突继续尝试，其余错误交给上层回滚，不能忽略实际同步失败。
         if ((e as NodeJS.ErrnoException).code === 'EEXIST' && !task.targetIdentity) continue;
         throw e;
       } finally {
+        // 释放复制分支可能遗留的目标句柄。
         await handle?.close();
       }
     }
