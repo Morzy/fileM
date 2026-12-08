@@ -105,13 +105,21 @@ export class JsonlStore {
   readonly records = new Map<RecordType, Map<string, unknown>>(recordTypes.map(t => [t, new Map()]));
   counters = initialCounters();
   sequence = 0;
+  // 事务日志 journal.jsonl 的路径，保存增量变更，供启动时恢复快照之后的数据。
   readonly journalPath: string;
+  // 数据目录中 .storage.lock 的路径，用于防止多个 FileM 实例同时使用同一份存储。
   private lockPath: string;
+  // 当前存储实例的唯一标识，写入锁文件，并在释放锁时确认锁仍属于本实例。
   private owner = randomUUID();
+  // 获取锁时记录的文件信息，通过设备号和 inode 确认锁文件未被替换，避免误删其他实例的锁。
   private lockIdentity?: Stats;
+  // 已打开的事务日志文件句柄，用于追加事务、同步到磁盘和清空日志；未初始化或关闭后为空。
   private journal?: Awaited<ReturnType<typeof fs.open>>;
+  // 串行操作队列的尾部 Promise，让事务提交和快照压缩依次执行，并供关闭存储时等待。
   private pending: Promise<void> = Promise.resolve();
+  // 日志写入或同步失败后的错误信息；非空时阻止后续提交和压缩，等待重启恢复。
   private failure = '';
+  // 标记存储是否已关闭，防止关闭后再次初始化、提交事务或压缩快照。
   private closed = false;
 
   constructor(readonly dataPath: string) {

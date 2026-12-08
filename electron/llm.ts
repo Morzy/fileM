@@ -51,7 +51,7 @@ export function parseCandidate(content: string): LLMCandidate {
 export class LLMService {
   private controllers = new Map<string, AbortController>();
 
-  constructor(private config: ConfigStore, private timeoutMs = 60000) {}
+  constructor(private config: ConfigStore, private timeoutMs = 60000) { }
 
   cancel(id: string): void {
     this.controllers.get(id)?.abort(new Error('分析已取消'));
