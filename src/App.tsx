@@ -33,7 +33,9 @@ const stateNames = {
   deleted: '已删除'
 };
 const sizeText = (n: number) => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
+// 展示资料搜索与导入流程，区分文件移动归档和文件夹原地索引。
 export default function App() {
+  // 准备搜索、详情及导入队列状态，供各页面共享。
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null),
     [page, setPage] = useState<Page>('library'),
     [error, setError] = useState(''),
@@ -301,6 +303,7 @@ export default function App() {
   }
 
   const total = page === 'legacy' ? legacy.total : results.total;
+  // 根据资料存储方式显示实际位置、导入提示和移除索引操作。
   return <div className="app" onDragOver={e => {
     if (e.dataTransfer.types.includes('Files')) {
       e.preventDefault();
@@ -394,7 +397,7 @@ export default function App() {
                         }} onDoubleClick={e => e.stopPropagation()}>查看命中文件</button></div>}</td><td>{a.libraryName}<small>{a.categoryName}{snapshot.libraries.find(l => l.id === a.libraryId)?.available ? '' : ' · 库不可用'}</small></td><td>{a.company || '—'}</td><td>{sizeText(a.size)}<small className={a.state === 'active' ? '' : 'warning'}>{stateNames[a.state]}</small></td></tr>)}</tbody></table>{!loading && !total && <div className="empty compact"><h3>没有找到文件</h3><p>调整搜索条件，或拖拽文件到窗口开始导入。</p></div>}</div>
           <footer className="pagination"><span>{total ? offset + 1 : 0}–{Math.min(offset + 50, total)} / {total.toLocaleString()}</span><div className="row"><button disabled={offset === 0 || loading} onClick={() => setOffset(Math.max(0, offset - 50))}>上一页</button><button disabled={offset + 50 >= total || loading} onClick={() => setOffset(offset + 50)}>下一页</button></div></footer>
         </section>
-        {page === 'library' && <aside className="detail-pane">{selected ? <><div className="detail-heading"><small>{selected.libraryName} / {selected.categoryName}</small><h2>{selected.title || selected.fileName}</h2><code>{selected.relativePath}</code><p>{selected.kind === 'directory' ? '文件夹 · ' : ''}{sizeText(selected.size)} · {stateNames[selected.state]}</p></div><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected)}>{selected.kind === 'directory' ? '打开文件夹' : '打开'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected, true)}>定位</button></div>{selected.kind === 'directory' && <section className="folder-index-controls">{selected.skipImageIndex && <p className="hint">此文件夹已跳过图片索引，更新内部索引时继续使用该设置。</p>}{!!selected.matchedFileCount && <><h3>命中的内部文件</h3>{selected.matchedFiles?.map(file => <div className="detail-file-match" key={file.id}><code>{file.relativePath}</code><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file)}>打开文件</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file, true)}>定位文件</button></div></div>)}</>}<div className="row"><button onClick={() => setFilesPanel({
+        {page === 'library' && <aside className="detail-pane">{selected ? <><div className="detail-heading"><small>{selected.libraryName} / {selected.categoryName}</small><h2>{selected.title || selected.fileName}</h2><code>{selected.storageMode === 'reference' ? selected.sourcePath : selected.relativePath}</code><p>{selected.storageMode === 'reference' ? '文件夹原地索引 · ' : selected.kind === 'directory' ? '文件夹 · ' : ''}{sizeText(selected.size)} · {stateNames[selected.state]}</p></div><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected)}>{selected.kind === 'directory' ? '打开文件夹' : '打开'}</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void open(selected, true)}>定位</button></div>{selected.kind === 'directory' && <section className="folder-index-controls">{selected.skipImageIndex && <p className="hint">此文件夹已跳过图片索引，更新内部索引时继续使用该设置。</p>}{!!selected.matchedFileCount && <><h3>命中的内部文件</h3>{selected.matchedFiles?.map(file => <div className="detail-file-match" key={file.id}><code>{file.relativePath}</code><div className="row"><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file)}>打开文件</button><button disabled={busy || selected.state === 'deleted'} onClick={() => void openIndexed(file, true)}>定位文件</button></div></div>)}</>}<div className="row"><button onClick={() => setFilesPanel({
                     asset: selected,
                     term: selected.matchedFileCount ? term : '',
                     regex
@@ -404,9 +407,9 @@ export default function App() {
                 if (!categoriesFor(selected.libraryId).some(c => c.name === name)) setError('模型建议分类“' + name + '”，请通过新增分类显式创建；信息分析不会移动文件');
               }} /><button className="primary full" disabled={busy} onClick={() => void run(async () => {
                 select(await window.electronAPI.editAsset(selected.id, readDraft(draft)));
-              })}>保存信息</button><div className="file-controls"><h3>文件位置</h3><label>文件名<input value={fileName} onChange={e => setFileName(e.target.value)} disabled={busy} /></label><label>分类<select value={detailCategory} onChange={e => setDetailCategory(Number(e.target.value))} disabled={busy}>{categoriesFor(selected.libraryId).map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label><button disabled={busy || selected.state === 'deleted'} onClick={() => void run(async () => {
+              })}>保存信息</button><div className="file-controls"><h3>{selected.storageMode === 'reference' ? '索引名称与分类' : '文件位置'}</h3><label>{selected.storageMode === 'reference' ? '显示名称' : '文件名'}<input value={fileName} onChange={e => setFileName(e.target.value)} disabled={busy} /></label><label>分类<select value={detailCategory} onChange={e => setDetailCategory(Number(e.target.value))} disabled={busy}>{categoriesFor(selected.libraryId).map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label><button disabled={busy || selected.state === 'deleted'} onClick={() => void run(async () => {
                   select(await window.electronAPI.relocate(crypto.randomUUID(), selected.id, detailCategory, fileName));
-                })}>应用文件名和分类</button><p className="hint">只保存信息不会移动文件。同名自动增加数字后缀。</p><button className="danger" disabled={busy || selected.state === 'deleted'} onClick={() => setDeleteConfirm(true)}>移入回收站</button></div></> : <div className="empty compact"><h3>文件详情</h3><p>选择文件查看与编辑信息</p></div>}</aside>}
+                })}>应用文件名和分类</button><p className="hint">{selected.storageMode === 'reference' ? '修改名称和分类只更新索引记录，原文件夹保留在原位置。' : '只保存信息不会移动文件。同名自动增加数字后缀。'}</p><button className="danger" disabled={busy || selected.state === 'deleted'} onClick={() => setDeleteConfirm(true)}>{selected.storageMode === 'reference' ? '移除索引' : '移入回收站'}</button></div></> : <div className="empty compact"><h3>文件详情</h3><p>选择文件查看与编辑信息</p></div>}</aside>}
         </div>
       </>}
       {!!snapshot?.tasks.length && <div className="task-strip">{[...snapshot.tasks.filter(t => t.id === activeTask?.id), ...snapshot.tasks.filter(t => t.id !== activeTask?.id)].slice(0, 3).map(t => <div key={t.id}><span>{t.asset.fileName} · {stageNames[t.stage]} {t.progress && ' · ' + t.progress.completed + '/' + t.progress.total} {t.error && '：' + t.error}</span><button disabled={busy} onClick={() => void run(() => window.electronAPI.retryTask(t.id))}>核验并重试</button>{busy && activeTask?.id === t.id && t.kind !== 'delete' && <button onClick={() => window.electronAPI.cancelTask(t.id)}>取消操作</button>}{t.assetId && <button onClick={() => {
@@ -421,7 +424,7 @@ export default function App() {
     }}><div className="context-menu" role="menu" style={{
         left: context.x,
         top: context.y
-      }} onClick={e => e.stopPropagation()}>{[context.asset.kind === 'directory' ? '打开文件夹' : '打开', '在资源管理器 / Finder 中定位', '重命名', '修改信息', '换分类', '删除'].map((label, i) => <button role="menuitem" key={label} disabled={busy || context.asset.state === 'deleted' && i !== 3} onClick={() => {
+      }} onClick={e => e.stopPropagation()}>{[context.asset.kind === 'directory' ? '打开文件夹' : '打开', '在资源管理器 / Finder 中定位', context.asset.storageMode === 'reference' ? '修改显示名称' : '重命名', '修改信息', '换分类', context.asset.storageMode === 'reference' ? '移除索引' : '删除'].map((label, i) => <button role="menuitem" key={label} disabled={busy || context.asset.state === 'deleted' && i !== 3} onClick={() => {
           const a = context.asset;
           select(a);
           setContext(null);
@@ -434,7 +437,7 @@ export default function App() {
               void window.electronAPI.selectFolder().then(p => {
                 if (p) setRoot(p);
               }).catch(e => setError(e.message));
-            }}>选择</button></div></label><label>资料库名称<input value={libraryName} onChange={e => setLibraryName(e.target.value)} placeholder="默认使用目录名称" /></label><p className="hint">归档结构：根目录 / 分类 / 文件或文件夹</p><div className="row"><button className="primary" disabled={busy || !root} onClick={() => void run(async () => {
+            }}>选择</button></div></label><label>资料库名称<input value={libraryName} onChange={e => setLibraryName(e.target.value)} placeholder="默认使用目录名称" /></label><p className="hint">文件归档：根目录 / 分类 / 文件；文件夹仅索引原位置</p><div className="row"><button className="primary" disabled={busy || !root} onClick={() => void run(async () => {
             await window.electronAPI.createLibrary(root, libraryName);
             setCreateOpen(false);
           })}>登记并使用</button><button disabled={busy} onClick={() => setCreateOpen(false)}>关闭</button></div>{error && <p className="error">{error}</p>}</section></div>}
@@ -442,12 +445,17 @@ export default function App() {
             await window.electronAPI.addCategory(newCategoryLibrary, categoryName);
             setCategoryOpen(false);
           })}>新增</button><button onClick={() => setCategoryOpen(false)}>关闭</button></div>{error && <p className="error">{error}</p>}</section></div>}
-    {deleteConfirm && selected && <div className="modal-backdrop"><section className="modal small"><h2>移入系统回收站</h2><p>{selected.fileName}</p><p>文件移入回收站后仍保留资料信息，可通过“含已删除”查看。</p><div className="row"><button className="danger" disabled={busy} onClick={() => void run(async () => {
+    {deleteConfirm && selected && <div className="modal-backdrop"><section className="modal small"><h2>{selected.storageMode === 'reference' ? '移除文件夹索引' : '移入系统回收站'}</h2><p>{selected.fileName}</p><p>{selected.storageMode === 'reference' ? '仅移除搜索索引，原文件夹及内部文件保留在原位置。可通过“含已删除”查看资料记录。' : '文件移入回收站后仍保留资料信息，可通过“含已删除”查看。'}</p><div className="row"><button className="danger" disabled={busy} onClick={() => void run(async () => {
             await window.electronAPI.deleteAsset(selected.id);
             await detail(selected.id);
             setDeleteConfirm(false);
-          })}>确认移入回收站</button><button disabled={busy} onClick={() => setDeleteConfirm(false)}>取消</button></div>{error && <p className="error">{error}</p>}</section></div>}
-    {showQueue && <div className="modal-backdrop"><section className="modal import-modal"><div className="row between"><div><h2>导入队列</h2><p>每个文件或文件夹单独填写信息，确认后移动归档</p></div><button onClick={() => setShowQueue(false)}>收起</button></div><div className="import-split"><aside className="queue-list">{queue.map(q => <button key={q.id} className={queueItem?.id === q.id ? 'selected' : ''} disabled={busy && q.id !== queueItem?.id} onClick={() => setQueueId(q.id)}><strong>{q.fileName}</strong><small>{snapshot?.libraries.find(l => l.id === q.libraryId)?.name} · {q.status === 'done' ? '已归档' : q.status === 'working' ? '处理中' : q.status === 'error' ? '失败，可重试' : '待填写'}</small></button>)}{!queue.length && <p>拖拽或选择文件后显示在这里。</p>}</aside><div className="queue-editor">{queueItem && <><h3>{queueItem.fileName}</h3><code>{queueItem.source}</code><p>{queueItem.kind === 'directory' ? '文件夹整体归档；保留内部结构，索引各级内部文件名和路径 · ' : ''}{sizeText(queueItem.size)}</p>{queueItem.status === 'done' ? <><p className="success">已归档</p><button onClick={() => {
+          })}>{selected.storageMode === 'reference' ? '确认移除索引' : '确认移入回收站'}</button><button disabled={busy} onClick={() => setDeleteConfirm(false)}>取消</button></div>{error && <p className="error">{error}</p>}</section></div>}
+    {showQueue && <div className="modal-backdrop"><section className="modal import-modal"><div className="row between"><div><h2>导入队列</h2><p>单独文件移动归档；文件夹保留原位置，仅建立搜索索引</p></div><button onClick={() => setShowQueue(false)}>收起</button></div><div className="import-split"><aside className="queue-list">{queue.map(
+      // 为文件与文件夹分别展示归档和索引完成状态。
+      q => {
+        // 队列行展示来源名称、资料库和当前进度。
+        return <button key={q.id} className={queueItem?.id === q.id ? 'selected' : ''} disabled={busy && q.id !== queueItem?.id} onClick={() => setQueueId(q.id)}><strong>{q.fileName}</strong><small>{snapshot?.libraries.find(l => l.id === q.libraryId)?.name} · {q.status === 'done' ? q.kind === 'directory' ? '已索引' : '已归档' : q.status === 'working' ? '处理中' : q.status === 'error' ? '失败，可重试' : '待填写'}</small></button>;
+      })}{!queue.length && <p>拖拽或选择文件后显示在这里。</p>}</aside><div className="queue-editor">{queueItem && <><h3>{queueItem.fileName}</h3><code>{queueItem.source}</code><p>{queueItem.kind === 'directory' ? '文件夹保留原位置，不移动或复制；索引各级内部文件名和路径 · ' : ''}{sizeText(queueItem.size)}</p>{queueItem.status === 'done' ? <><p className="success">{queueItem.kind === 'directory' ? '已索引，原文件夹保留在原位置' : '已归档'}</p><button onClick={() => {
                   if (queueItem.assetId) void detail(queueItem.assetId);
                   setShowQueue(false);
                   setPage('library');
@@ -462,12 +470,12 @@ export default function App() {
                     }}>新增分类</button></div></label>{queueItem.kind === 'directory' && <div className="folder-index-option"><button type="button" className="index-toggle" role="switch" aria-label="跳过图片索引" aria-checked={queueItem.skipImageIndex} disabled={busy} onClick={() => updateQueue(queueItem.id, q => ({
                     ...q,
                     skipImageIndex: !q.skipImageIndex
-                  }))}>跳过图片索引：{queueItem.skipImageIndex ? '开启' : '关闭'}</button><p className="hint">适合相册。按扩展名识别图片；图片完整归档，开启后不加入内部文件索引，其他文件照常索引。</p></div>}<MetadataEditor key={queueItem.id} draft={queueItem.draft} onChange={update => updateQueue(queueItem.id, q => ({
+                  }))}>跳过图片索引：{queueItem.skipImageIndex ? '开启' : '关闭'}</button><p className="hint">适合相册。按扩展名识别图片；图片保留在原位置，开启后不加入内部文件索引，其他文件照常索引。</p></div>}<MetadataEditor key={queueItem.id} draft={queueItem.draft} onChange={update => updateQueue(queueItem.id, q => ({
                   ...q,
                   draft: update(q.draft)
                 }))} fileName={queueItem.fileName} categories={categoriesFor(queueItem.libraryId)} disabled={busy} onCategory={name => suggestCategory(name, categoriesFor(queueItem.libraryId), id => updateQueue(queueItem.id, q => q.categoryEdited ? q : {
                   ...q,
                   categoryId: id
-                }), queueItem.categoryEdited)} />{queueItem.error && <p className="error">{queueItem.error}</p>}{queueItem.status === 'working' && queueItem.taskId && <div className="row"><span>{activeTask ? stageNames[activeTask.stage] : '准备资料…'}{activeTask?.progress && ' · ' + activeTask.progress.completed + '/' + activeTask.progress.total}</span><button onClick={() => window.electronAPI.cancelTask(queueItem.taskId!)}>取消操作</button></div>}<div className="row"><button className="primary" disabled={busy} onClick={() => void commitQueue(queueItem)}>确认并归档</button><button disabled={busy} onClick={() => setQueue(q => q.filter(item => item.id !== queueItem.id))}>移出队列</button></div></>}</>}</div></div>{error && <p className="error">{error}</p>}</section></div>}
+                }), queueItem.categoryEdited)} />{queueItem.error && <p className="error">{queueItem.error}</p>}{queueItem.status === 'working' && queueItem.taskId && <div className="row"><span>{activeTask ? stageNames[activeTask.stage] : '准备资料…'}{activeTask?.progress && ' · ' + activeTask.progress.completed + '/' + activeTask.progress.total}</span><button onClick={() => window.electronAPI.cancelTask(queueItem.taskId!)}>取消操作</button></div>}<div className="row"><button className="primary" disabled={busy} onClick={() => void commitQueue(queueItem)}>{queueItem.kind === 'directory' ? '确认并索引' : '确认并归档'}</button><button disabled={busy} onClick={() => setQueue(q => q.filter(item => item.id !== queueItem.id))}>移出队列</button></div></>}</>}</div></div>{error && <p className="error">{error}</p>}</section></div>}
   </div>;
 }

@@ -17,7 +17,10 @@ const m = (company = 'A') => ({ ...emptyMetadata(),title:'资料标题',company,
 const idOf = s => ({ dev:s.dev,ino:s.ino,size:s.size,mtimeMs:s.mtimeMs })
 async function exists(p) { try { await fs.stat(p); return true } catch (e) { if (e.code === 'ENOENT') return false; throw e } }
 async function digest(p) { return createHash('sha256').update(await fs.readFile(p)).digest('hex') }
-test('local library integration',async t => {
+test('local library integration',
+// 验证文件移动归档、文件夹原地索引及历史任务兼容性。
+async t => {
+  // 使用隔离的数据目录，避免测试访问用户资料。
   const directory = await fs.mkdtemp(path.join(os.tmpdir(),'filem-library-'))
   const dataPath = path.join(directory,'应用目录','data','records.jsonl')
   await fs.mkdir(path.dirname(dataPath),{ recursive:true })
@@ -37,6 +40,7 @@ test('local library integration',async t => {
     const a = { ...m(),libraryId:l1.id,categoryId:await cat(l1.id,'其他'),relativePath:'其他/' + name,fileName:name,originalName:name,sourcePath:src,size:s.size,importedAt:new Date().toISOString(),modifiedAt:new Date(s.mtimeMs).toISOString(),state:'active' }
     return { id:randomUUID(),kind:'import',libraryId:l1.id,source:src,target,sourceIdentity:s,stage,asset:a,createdAt:new Date().toISOString() }
   }
+  // 初始化独立存储后逐项验证业务流程，最后统一释放测试资源。
   try {
     await t.test('paths and Windows names',() => {
       assert.equal(getDataPath({ packaged:false,executablePath:'/electron',appPath:'/project' }),path.join('/project','data','records.jsonl'))
@@ -168,50 +172,114 @@ test('local library integration',async t => {
       await fs.writeFile(path.join(root,'附件','产品说明.txt'),'产品内容');
       return await fs.realpath(root);
     }
-    await t.test('directory assets preserve their tree and group internal file matches by folder',async () => {
+    await t.test('directory references preserve sources and group internal file matches',
+      // 验证原地索引的搜索、打开、改分类及移除均不改动原目录。
+      async () => {
+      // 创建目录和内部文件，确认同批选择只保留父目录。
       const src = await folder('A公司资料'), child = path.join(src,'附件','产品说明.txt');
       const prepared = await service.prepare(l1.id,[src,child]); assert.equal(prepared.length,1); assert.equal(prepared[0].kind,'directory'); assert.equal(prepared[0].size,Buffer.byteLength('合同内容产品内容'));
       const a = await service.importFile(l1.id,src,await cat(l1.id,'文档'),{ ...m('文件夹公司A'),title:'A公司文档资料' });
-      assert.equal(a.kind,'directory'); assert.equal(a.relativePath,'文档/A公司资料'); assert.equal(await exists(src),false);
-      const actual = await service.pathForAsset(a.id); assert.ok((await fs.stat(actual)).isDirectory()); assert.equal(await fs.readFile(path.join(actual,'附件','产品说明.txt'),'utf8'),'产品内容'); assert.ok((await fs.stat(path.join(actual,'附件','空子目录'))).isDirectory());
-      assert.equal((await search({ company:'文件夹公司A' })).total,1); const childHit=await search({ term:'产品说明',company:'文件夹公司A' }); assert.equal(childHit.total,1); assert.equal(childHit.rows[0].id,a.id); assert.equal(childHit.rows[0].matchedFileCount,1); assert.equal(childHit.rows[0].matchedFiles[0].relativePath,'附件/产品说明.txt'); const childId=childHit.rows[0].matchedFiles[0].id; assert.equal(await service.pathForIndexedFile(childId),path.join(actual,'附件','产品说明.txt'));
+      assert.equal(a.kind,'directory'); assert.equal(a.storageMode,'reference'); assert.equal(a.relativePath,'文档/A公司资料'); assert.equal(await exists(src),true);
+      assert.equal(await exists(path.join(l1.root,'文档','A公司资料')),false);
+      const actual = await service.pathForAsset(a.id); assert.equal(actual,src); assert.equal(await fs.readFile(child,'utf8'),'产品内容');
+      // 内部文件命中沿用父资料的公司分类，打开路径仍指向源目录。
+      const childHit=await search({ term:'产品说明',company:'文件夹公司A' }); assert.equal(childHit.total,1); assert.equal(childHit.rows[0].id,a.id); assert.equal(childHit.rows[0].matchedFileCount,1); const childId=childHit.rows[0].matchedFiles[0].id; assert.equal(await service.pathForIndexedFile(childId),child);
+      assert.equal((await search({ term:src })).rows[0].id,a.id);
       assert.equal((await service.prepare(l2.id,[actual]))[0].existing.id,a.id);
-      assert.equal((await service.prepare(l2.id,[path.join(actual,'附件','产品说明.txt')]))[0].existing.id,a.id);
-      const c = await cat(l1.id,'其他'), renamed = await service.relocate(a.id,c,'A公司完整文件夹'); assert.equal(renamed.kind,'directory'); assert.equal(renamed.relativePath,'其他/A公司完整文件夹'); assert.equal(await service.pathForIndexedFile(childId),path.join(l1.root,'其他','A公司完整文件夹','附件','产品说明.txt')); assert.equal(await exists(actual),false); assert.equal(await fs.readFile(path.join(await service.pathForAsset(a.id),'附件','产品说明.txt'),'utf8'),'产品内容');
-      await service.switchLibrary(l2.id); assert.ok((await service.pathForAsset(a.id)).startsWith(l1.root));
-      const failing = new LibraryService(async () => { throw new Error('文件夹回收站失败') }); await assert.rejects(failing.delete(a.id),/回收站失败/); assert.ok(await exists(await service.pathForAsset(a.id)));
-      await service.delete(a.id); assert.equal((await service.asset(a.id)).state,'deleted'); assert.equal((await search({ company:'文件夹公司A' })).total,0); assert.equal((await search({ company:'文件夹公司A',includeDeleted:true })).total,1); assert.equal((await search({ term:'产品说明',company:'文件夹公司A' })).total,0); assert.equal((await search({ term:'产品说明',company:'文件夹公司A',includeDeleted:true })).total,1); await assert.rejects(service.pathForIndexedFile(childId),/回收站/);
+      assert.equal((await service.prepare(l2.id,[child]))[0].existing.id,a.id);
+      assert.equal((await service.importFile(l2.id,child,await cat(l2.id,'其他'),m())).id,a.id); assert.ok(await exists(child));
+      // 改显示名称和分类不移动源文件夹，子文件 ID 保持稳定。
+      const renamed = await service.relocate(a.id,await cat(l1.id,'其他'),'A公司完整文件夹'); assert.equal(renamed.relativePath,'其他/A公司完整文件夹'); assert.equal(await service.pathForIndexedFile(childId),child); assert.equal(await exists(src),true);
+      await service.switchLibrary(l2.id); assert.equal(await service.pathForAsset(a.id),src);
+      // 移除索引不调用回收站，搜索默认隐藏已移除记录。
+      const indexOnly = new LibraryService(
+        // 如果错误地尝试删除原目录，则使测试立即失败。
+        async () => {
+          // 原地索引移除不得触碰系统回收站。
+          throw new Error('不得移动原文件夹');
+        });
+      await indexOnly.delete(a.id); assert.equal((await service.asset(a.id)).state,'deleted'); assert.ok(await exists(child));
+      assert.equal((await search({ company:'文件夹公司A' })).total,0); assert.equal((await search({ term:'产品说明',company:'文件夹公司A',includeDeleted:true })).total,1); await assert.rejects(service.pathForIndexedFile(childId),/索引已移除/);
     });
-    await t.test('empty folders, same-name folders and copy fallback never merge existing contents',async () => {
-      const src = await folder('同名文件夹.ext'), target = path.join(l1.root,'文档','同名文件夹.ext'); await fs.mkdir(target); await fs.writeFile(path.join(target,'不能覆盖.txt'),'原有内容');
-      const original = fs.link; fs.link = async () => { const e = new Error('cross device'); e.code='EXDEV'; throw e; };
+    await t.test('same-name and empty folders are indexed without copies or hashes',
+      // 验证重复名称与超大文件夹只建立索引，不产生搬运和内容校验。
+      async () => {
+      // 让复制、硬链接与内容摘要调用直接失败，以证明索引不依赖它们。
+      const originalLink=fs.link, originalCopy=fs.copyFile, originalDigest=service.digest;
+      // 禁止索引过程中执行任何复制或摘要操作。
+      const forbidden = async () => {
+        // 出现搬运或读取文件内容就判定回归失败。
+        throw new Error('原地索引不应复制或读取文件内容');
+      };
+      fs.link=forbidden; fs.copyFile=forbidden; service.digest=forbidden;
       try {
-        const a = await service.importFile(l1.id,src,await cat(l1.id,'文档'),m()); assert.equal(a.fileName,'同名文件夹.ext (1)'); assert.equal(a.kind,'directory'); assert.equal(await fs.readFile(path.join(target,'不能覆盖.txt'),'utf8'),'原有内容'); assert.equal(await fs.readFile(path.join(await service.pathForAsset(a.id),'附件','产品说明.txt'),'utf8'),'产品内容'); assert.equal(await exists(src),false);
-      } finally { fs.link = original; }
-      const empty = path.join(directory,'空文件夹'); await fs.mkdir(empty); const a = await service.importFile(l2.id,empty,await cat(l2.id,'其他'),m()); assert.equal(a.size,0); assert.deepEqual(await fs.readdir(await service.pathForAsset(a.id)),[]); assert.equal(await exists(empty),false);
+        // 同名外部目录分别索引，资料库内已有同名内容保持原状。
+        const src=await folder('同名文件夹.ext'), target=path.join(l1.root,'文档','同名文件夹.ext'); await fs.mkdir(target); await fs.writeFile(path.join(target,'不能覆盖.txt'),'原有内容');
+        const a=await service.importFile(l1.id,src,await cat(l1.id,'文档'),m()); assert.equal(a.fileName,'同名文件夹.ext'); assert.equal(await service.pathForAsset(a.id),src);
+        const second=path.join(directory,'另一个来源','同名文件夹.ext'); await fs.mkdir(second,{recursive:true});
+        const b=await service.importFile(l1.id,second,await cat(l1.id,'文档'),m()); assert.equal(b.fileName,'同名文件夹.ext (1)'); assert.equal(await service.pathForAsset(b.id),await fs.realpath(second));
+        assert.equal(await fs.readFile(path.join(target,'不能覆盖.txt'),'utf8'),'原有内容');
+        // 稀疏文件模拟数百 GB 目录，索引只统计文件大小。
+        const huge=path.join(src,'超大文件.bin'); await fs.writeFile(huge,''); await fs.truncate(huge,256*1024**3); await service.refreshFolderIndex(a.id); assert.ok((await service.asset(a.id)).size>=256*1024**3);
+        const empty=path.join(directory,'空文件夹'); await fs.mkdir(empty); const c=await service.importFile(l2.id,empty,await cat(l2.id,'其他'),m()); assert.equal(c.size,0); assert.ok(await exists(empty)); assert.equal(await service.pathForAsset(c.id),await fs.realpath(empty));
+      } finally {
+        // 恢复文件系统接口，避免影响后续文件搬运测试。
+        fs.link=originalLink; fs.copyFile=originalCopy; service.digest=originalDigest;
+      }
     });
-    await t.test('folder cancellation preserves source and cleans only owned partial targets',async () => {
-      let cancelledService; cancelledService = new LibraryService(async () => {},task => { if (task.stage==='target-created') cancelledService.cancel(task.id); });
-      const src=await folder('取消文件夹'); await assert.rejects(cancelledService.importFile(l1.id,src,await cat(l1.id,'文档'),m()),/取消/); assert.ok(await exists(path.join(src,'附件','产品说明.txt'))); assert.equal(await exists(path.join(l1.root,'文档','取消文件夹')),false);
-      const later = new LibraryService(async () => {}), original = fs.link, midSource=await folder('复制中取消文件夹');
-      fs.link = async (from,to) => { await original(from,to); if (from.startsWith(midSource)) { const task=(await storage.request({ operation:'tasks' })).find(t => t.source===midSource); later.cancel(task.id); } };
-      try { await assert.rejects(later.importFile(l1.id,midSource,await cat(l1.id,'文档'),m()),/取消/); } finally { fs.link=original; }
-      assert.ok(await exists(path.join(midSource,'只在内部的文件.pdf'))); assert.equal(await exists(path.join(l1.root,'文档','复制中取消文件夹')),false);
+    await t.test('cancelled folder indexing preserves source and stays cancelled after restart',
+      // 验证取消索引不会留下副本，且启动恢复不会擅自重新导入。
+      async () => {
+      // 在持久化计划后取消任务，避免进入扫描提交。
+      let cancelledService; cancelledService=new LibraryService(
+        // 此测试不需要执行回收站操作。
+        async () => {
+          // 保留所有测试源文件。
+        },
+        // 收到计划通知时模拟用户取消。
+        task => {
+          // 索引流程只有计划与完成状态，不会创建搬运目标。
+          if(task.stage==='planned') cancelledService.cancel(task.id);
+        });
+      const src=await folder('取消文件夹'); await assert.rejects(cancelledService.importFile(l1.id,src,await cat(l1.id,'文档'),m()),/取消/);
+      await storage.close(); await storage.initialize(dataPath); await service.recover();
+      assert.ok(await exists(path.join(src,'附件','产品说明.txt'))); assert.equal(await exists(path.join(l1.root,'文档','取消文件夹')),false); assert.equal((await search({ term:'取消文件夹' })).total,0);
     });
-    await t.test('folder commit failures roll back metadata and retain the original tree',async () => {
+    await t.test('folder commit failures and lost replies never delete sources or duplicate indexes',
+      // 验证索引事务失败和回包丢失时保留源目录且恢复不会重复提交。
+      async () => {
+      // 注入提交错误，确认资料和内部索引都没有部分写入。
       const src=await folder('目录事务失败'), original=storage.request;
-      storage.request=command => original(command.operation==='commit' && command.task.asset.kind==='directory' ? { ...command,task:{ ...command.task,asset:{ ...command.task.asset,categoryId:999999999 } } } : command);
+      // 使用错误分类模拟存储端拒绝提交。
+      storage.request=command => {
+        // 只破坏当前目录的提交请求。
+        return original(command.operation==='commit' && command.task.source===src ? { ...command,task:{ ...command.task,asset:{ ...command.task.asset,categoryId:999999999 } } } : command);
+      };
       try { await assert.rejects(service.importFile(l1.id,src,await cat(l1.id,'文档'),m()),/分类不属于/); } finally { storage.request=original; }
-      assert.ok(await exists(path.join(src,'附件','产品说明.txt'))); assert.equal(await exists(path.join(l1.root,'文档','目录事务失败')),false); assert.equal((await search({ term:'目录事务失败' })).total,0);
+      assert.ok(await exists(path.join(src,'附件','产品说明.txt'))); assert.equal((await search({ term:'目录事务失败' })).total,0);
+      await service.recover(); assert.equal((await search({ term:'目录事务失败' })).total,1); assert.ok(await exists(src));
+      // 提交已经成功但调用者未收到响应时，重启后仅保留一份索引。
+      const lost=await folder('目录回包丢失');
+      // 模拟成功写入之后连接中断。
+      storage.request=async command => {
+        // 先执行真实提交再丢弃其响应。
+        const result=await original(command);
+        if(command.operation==='commit' && command.task.source===lost) throw new Error('回包丢失');
+        return result;
+      };
+      try { await assert.rejects(service.importFile(l1.id,lost,await cat(l1.id,'文档'),m()),/回包丢失/); } finally { storage.request=original; }
+      await storage.close(); await storage.initialize(dataPath); await service.recover(); assert.equal((await search({ term:'目录回包丢失' })).total,1); assert.ok(await exists(lost));
     });
-    await t.test('new source files after commit remain in pending-cleanup and are never recursively removed',async () => {
-      const src=await folder('源目录待清理'), added=path.join(src,'后来新增.txt'), original=fs.unlink; let injected=false;
-      fs.unlink=async p => { if (p.startsWith(src+path.sep) && !injected) { injected=true; await fs.writeFile(added,'必须保留'); } return original(p); };
-      let a;
-      try { a=await service.importFile(l1.id,src,await cat(l1.id,'文档'),m()); } finally { fs.unlink=original; }
-      assert.equal(a.state,'pending-cleanup'); assert.equal(await fs.readFile(added,'utf8'),'必须保留'); assert.equal(await exists(path.join(await service.pathForAsset(a.id),'后来新增.txt')),false);
-      await service.recover(); assert.equal(await fs.readFile(added,'utf8'),'必须保留'); assert.equal((await service.asset(a.id)).state,'pending-cleanup');
-      await fs.unlink(added); await service.recover(); assert.equal(await exists(src),false); assert.equal((await service.asset(a.id)).state,'active');
+    await t.test('offline referenced folders retain search and allow removing only their index',
+      // 验证外部目录离线时保留搜索记录，并允许修改分类或移除索引。
+      async () => {
+      // 模拟用户在应用外暂时移走目录。
+      const src=await folder('原地离线目录'), a=await service.importFile(l1.id,src,await cat(l1.id,'文档'),m()),away=src+'-离线';
+      await fs.rename(src,away); await assert.rejects(service.pathForAsset(a.id),/不存在/); assert.equal((await service.asset(a.id)).state,'missing'); assert.equal((await search({ term:'原地离线目录' })).total,1);
+      const updated=await service.relocate(a.id,await cat(l1.id,'游戏'),'离线资料显示名'); assert.equal(updated.state,'missing');
+      // 放回原位置后恢复可用，再验证离线移除不删除实际文件。
+      await fs.rename(away,src); assert.equal(await service.pathForAsset(a.id),src); assert.equal((await service.asset(a.id)).state,'active');
+      await fs.rename(src,away); await service.delete(a.id); assert.equal((await service.asset(a.id)).state,'deleted'); assert.ok(await exists(path.join(away,'附件','产品说明.txt')));
     });
     await t.test('restart recovers folder manifests and commits their internal indexes',async () => {
       const { scanDirectoryAsset,DirectoryTransfer } = require(path.join(runtime,'directory-transfer.js'));
@@ -239,12 +307,15 @@ test('local library integration',async t => {
       for (const term of ['100%_','%','_','深层','深层/ÄBC','äbc']) assert.equal((await search({ term,company:'内部索引公司' })).total,2,term);
       await service.edit(a1.id,{ ...m('更新索引公司'),title:'目录信息更新' }); assert.equal((await search({ term:'äbc',company:'内部索引公司' })).total,1); assert.equal((await search({ term:'äbc',company:'更新索引公司' })).rows[0].id,a1.id);
     });
-    await t.test('matching child files are bounded in folder previews and fully pageable with stable IDs',async () => {
+    await t.test('matching child files are bounded in folder previews and fully pageable with stable IDs',
+      // 验证分页和分类变更保留原地内部路径及索引 ID。
+      async () => {
+      // 创建多文件目录，检查分页与分类变更后的路径。
       const root=path.join(directory,'分页索引文件夹'); await fs.mkdir(root); await fs.mkdir(path.join(root,'深层'));
       await Promise.all(Array.from({ length:65 },(_,i) => fs.writeFile(path.join(root,'深层','分页子文件-'+String(i).padStart(3,'0')+'.txt'),'page')));
       const a=await service.importFile(l1.id,root,await cat(l1.id,'文档'),m()); const hits=await search({ term:'分页子文件' }); assert.equal(hits.total,1); assert.equal(hits.rows[0].id,a.id); assert.equal(hits.rows[0].matchedFiles.length,5); assert.equal(hits.rows[0].matchedFileCount,65);
       const one=await storage.request({ operation:'indexedFiles',assetId:a.id,term:'分页子文件',limit:50,offset:0 }),two=await storage.request({ operation:'indexedFiles',assetId:a.id,term:'分页子文件',limit:50,offset:50 }); assert.equal(one.total,65); assert.equal(one.rows.length,50); assert.equal(two.rows.length,15); assert.equal(new Set([...one.rows,...two.rows].map(f => f.id)).size,65);
-      const oldId=one.rows[0].id; await service.relocate(a.id,await cat(l1.id,'游戏'),'分页索引移动后'); assert.ok((await service.pathForIndexedFile(oldId)).startsWith(path.join(l1.root,'游戏','分页索引移动后'))); assert.equal((await search({ term:'分页子文件' })).rows[0].id,a.id);
+      const oldId=one.rows[0].id; await service.relocate(a.id,await cat(l1.id,'游戏'),'分页索引移动后'); assert.equal(await service.pathForIndexedFile(oldId),path.join(await fs.realpath(root),...one.rows[0].relativePath.split('/'))); assert.equal((await search({ term:'分页子文件' })).rows[0].id,a.id);
     });
     await t.test('explicit reindex reflects native changes and preserves unchanged file IDs',async () => {
       const source=await folder('更新内部索引'),a=await service.importFile(l1.id,source,await cat(l1.id,'文档'),m()),root=await service.pathForAsset(a.id);
@@ -268,16 +339,19 @@ test('local library integration',async t => {
       await fs.unlink(path.join(root,'附件')); await fs.rename(path.join(root,'旧附件'),path.join(root,'附件'));
     });
 
-    await t.test('folder image-index opt-out keeps every file and persists through edits, moves, restart and reindex',async () => {
+    await t.test('folder image-index opt-out keeps every file and persists through edits, category changes, restart and reindex',
+      // 验证原地索引的跳图选项在编辑、分类变更和重启后保持一致。
+      async () => {
+      // 导入包含图片与文本的目录，检查原文件和索引策略。
       const root=path.join(directory,'相册跳图演示'); await fs.mkdir(path.join(root,'照片','深层'),{ recursive:true });
       const contents={ '照片/IMG_SKIP_0830.JPG':'jpeg bytes','照片/深层/IMG_SKIP_0831.heic':'heic bytes','照片/深层/IMG_SKIP_0832.PNG':'png bytes','相册说明.pdf':'document','影片.mp4':'video' };
       for (const [relative,text] of Object.entries(contents)) await fs.writeFile(path.join(root,...relative.split('/')),text);
       const taskId=randomUUID(),a=await service.importFile(l1.id,root,await cat(l1.id,'文档'),m('相册索引公司'),taskId,{ skipImageIndex:true });
-      assert.equal(a.skipImageIndex,true); assert.equal(a.size,Object.values(contents).reduce((n,text) => n+Buffer.byteLength(text),0)); assert.equal(await exists(root),false);
+      assert.equal(a.skipImageIndex,true); assert.equal(a.size,Object.values(contents).reduce((n,text) => n+Buffer.byteLength(text),0)); assert.equal(await exists(root),true);
       let actual=await service.pathForAsset(a.id); for (const [relative,text] of Object.entries(contents)) assert.equal(await fs.readFile(path.join(actual,...relative.split('/')),'utf8'),text);
       const files=await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 }); assert.deepEqual(files.rows.map(f => f.fileName).sort(),['影片.mp4','相册说明.pdf'].sort());
       assert.equal((await search({ term:'IMG_SKIP_' })).total,0); assert.equal((await search({ term:'IMG_SKIP_',regex:true })).total,0); assert.equal((await search({ company:'相册索引公司' })).rows[0].id,a.id);
-      const task=await storage.request({ operation:'taskDetail',id:taskId }); assert.equal(task.asset.skipImageIndex,true); assert.equal(task.entries.filter(e => e.kind==='file').length,5); assert.ok(task.entries.filter(e => e.kind==='file').every(e => /^[a-f0-9]{64}$/.test(e.digest)));
+      const task=await storage.request({ operation:'taskDetail',id:taskId }); assert.equal(task.asset.skipImageIndex,true); assert.equal(task.stage,'done'); assert.equal(task.asset.storageMode,'reference'); assert.equal(task.entries.length,0);
       await service.edit(a.id,m('相册索引公司')); assert.equal((await service.asset(a.id)).skipImageIndex,true);
       const moved=await service.relocate(a.id,await cat(l1.id,'游戏'),'跳图相册移动后'); assert.equal(moved.skipImageIndex,true); actual=await service.pathForAsset(a.id); assert.equal(await fs.readFile(path.join(actual,'照片','IMG_SKIP_0830.JPG'),'utf8'),'jpeg bytes');
       await storage.close(); await storage.initialize(dataPath); assert.equal((await service.asset(a.id)).skipImageIndex,true);

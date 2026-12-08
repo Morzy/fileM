@@ -12,7 +12,9 @@ if (!process.env.FILEM_UI_SMOKE_CHILD) {
 const { app,BrowserWindow,dialog,shell } = require('electron')
 let directory,exitCode=1,exitRequested=false
 function requestQuit() { if (!exitRequested) { exitRequested=true; app.quit() } }
+// 验证界面中的独立文件归档和文件夹原地索引流程。
 async function main() {
+  // 创建隔离的应用目录并记录打开、定位的实际路径。
   directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'filem-ui-')))
   app.setPath('userData',path.join(directory,'profile'))
   app.getAppPath=() => directory
@@ -30,6 +32,7 @@ async function main() {
   }))
   require(path.join(__dirname,'../out/main/main.js'))
   const timeout=setTimeout(() => { process.stderr.write('UI smoke timed out\n'); app.exit(1) },25000)
+  // 等待应用窗口加载，再验证用户可见的导入和搜索操作。
   try {
     await loaded
     const execute=async code => { try { return await window.webContents.executeJavaScript(code,true) } catch (e) { throw new Error(e.message+'; expression: '+code+'; console: '+errors.join('; ')) } }
@@ -67,17 +70,23 @@ async function main() {
     const invalid=await execute('(()=>{const e=document.querySelector(".detail-pane .metadata-form textarea.code");Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(e,"invalid JSON");e.dispatchEvent(new Event("input",{bubbles:true}));return true;})()')
     assert.ok(invalid);await click('保存信息');await waitFor('document.querySelector(".global-error")?.textContent.includes("JSON")')
     const asset=await execute('window.electronAPI.search({term:"第二库标题"})');assert.equal(asset.rows[0].company,'B');assert.deepEqual(asset.rows[0].extra,{})
+    // 检查文件夹导入提示、原路径打开、内部搜索及索引刷新。
     const folder=path.join(directory,'A公司文档');await fs.mkdir(path.join(folder,'附件'),{ recursive:true });await fs.writeFile(path.join(folder,'附件','内部唯一文件.txt'),'文件夹内内容');await fs.writeFile(path.join(folder,'附件','UI_SKIP_IMAGE_0830.JPG'),'photo bytes');fileSelection=[folder];
     await click('导入文件夹');await waitFor('document.querySelector(".queue-editor h3")?.textContent === "A公司文档"');
     assert.equal(await execute('document.querySelector("button[role=switch][aria-label=跳过图片索引]").getAttribute("aria-checked")'),'false');
     for (const state of ['true','false','true']) { await execute('document.querySelector("button[role=switch][aria-label=跳过图片索引]").click()');await waitFor('document.querySelector("button[role=switch][aria-label=跳过图片索引]").getAttribute("aria-checked") === '+JSON.stringify(state)); }
     const documentCategory=snapshot.categories.find(c => c.libraryId===l2.id && c.name==='文档');
     await execute('(()=>{const e=document.querySelector(".queue-editor select");e.value="'+documentCategory.id+'";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
-    await input('.queue-editor .metadata-form label:nth-of-type(1) input','A公司文档文件夹');await input('.queue-editor .metadata-form label:nth-of-type(2) input','目录公司A');await click('确认并归档');await waitFor('document.querySelector(".queue-editor")?.textContent.includes("已归档")');await click('收起');
+    await input('.queue-editor .metadata-form label:nth-of-type(1) input','A公司文档文件夹');await input('.queue-editor .metadata-form label:nth-of-type(2) input','目录公司A');await click('确认并索引');await waitFor('document.querySelector(".queue-editor")?.textContent.includes("已索引")');await click('收起');
     await input('.search-input','');await execute('(()=>{const e=document.querySelector("select[aria-label=公司筛选]");e.value="目录公司A";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
     await waitFor('document.querySelectorAll("tbody tr").length === 1 && document.querySelector("tbody tr").textContent.includes("文件夹")');
     await execute('document.querySelector("tbody tr").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:350,clientY:250}))');await execute('Array.from(document.querySelectorAll("[role=menuitem]")).find(b => b.textContent === "打开文件夹").click()');await waitFor('!document.querySelector(".context-menu")');await new Promise(resolve => setTimeout(resolve,60));
-    const folderTarget=path.join(root2,'文档','A公司文档');assert.equal(opened.at(-1),folderTarget);assert.ok((await fs.stat(folderTarget)).isDirectory());assert.equal(await fs.readFile(path.join(folderTarget,'附件','内部唯一文件.txt'),'utf8'),'文件夹内内容');
+    const folderTarget=await fs.realpath(folder);assert.equal(await fs.stat(path.join(root2,'文档','A公司文档')).catch(
+      // 原地索引不应在资料库中创建搬运副本。
+      () => {
+        // 没有目标目录才符合预期。
+        return undefined;
+      }),undefined);assert.equal(opened.at(-1),folderTarget);assert.ok((await fs.stat(folderTarget)).isDirectory());assert.equal(await fs.readFile(path.join(folderTarget,'附件','内部唯一文件.txt'),'utf8'),'文件夹内内容');
     const folderResults=await execute('window.electronAPI.search({company:"目录公司A"})');assert.equal(folderResults.total,1);assert.equal(folderResults.rows[0].kind,'directory');assert.equal(folderResults.rows[0].skipImageIndex,true);assert.equal((await execute('window.electronAPI.search({term:"UI_SKIP_IMAGE_0830"})')).total,0);assert.equal(await fs.readFile(path.join(folderTarget,'附件','UI_SKIP_IMAGE_0830.JPG'),'utf8'),'photo bytes');const nestedHits=await execute('window.electronAPI.search({term:"内部唯一文件"})');assert.equal(nestedHits.total,1);assert.equal(nestedHits.rows[0].matchedFiles[0].relativePath,'附件/内部唯一文件.txt');
     await input('.search-input','内部唯一文件');await waitFor('document.querySelector(".file-match-preview")?.textContent.includes("附件/内部唯一文件.txt")');
     await click('查看命中文件');await waitFor('document.querySelector(".indexed-file-row code")?.textContent === "附件/内部唯一文件.txt"');await click('打开文件');await new Promise(resolve => setTimeout(resolve,60));assert.equal(opened.at(-1),path.join(folderTarget,'附件','内部唯一文件.txt'));
@@ -92,12 +101,13 @@ async function main() {
     await waitFor('document.querySelector("input[aria-label=正则搜索]").checked && document.querySelector(".file-match-preview")?.textContent.includes("附件/新来的文件.txt")');
     await click('查看命中文件');await waitFor('document.querySelector(".indexed-files-panel .checkbox input")?.checked && document.querySelector(".indexed-file-row code")?.textContent === "附件/新来的文件.txt"');await click('关闭');
     await input('.search-input','[');await waitFor('document.querySelector(".global-error")?.textContent.includes("正则表达式无效")');await input('.search-input','新来的.*');await waitFor('!document.querySelector(".global-error") && document.querySelector(".file-match-preview")?.textContent.includes("附件/新来的文件.txt")');
-    const secondAlbum=path.join(directory,'默认图片相册');await fs.mkdir(secondAlbum);await fs.writeFile(path.join(secondAlbum,'UI_DEFAULT_IMAGE_0830.webp'),'default photo');fileSelection=[secondAlbum];await click('导入文件夹');await waitFor('document.querySelector(".queue-editor h3")?.textContent === "默认图片相册"');assert.equal(await execute('document.querySelector("button[role=switch][aria-label=跳过图片索引]").getAttribute("aria-checked")'),'false');await click('确认并归档');await waitFor('document.querySelector(".queue-editor")?.textContent.includes("已归档")');await click('收起');assert.equal((await execute('window.electronAPI.search({term:"UI_DEFAULT_IMAGE_0830"})')).total,1);
+    const secondAlbum=path.join(directory,'默认图片相册');await fs.mkdir(secondAlbum);await fs.writeFile(path.join(secondAlbum,'UI_DEFAULT_IMAGE_0830.webp'),'default photo');fileSelection=[secondAlbum];await click('导入文件夹');await waitFor('document.querySelector(".queue-editor h3")?.textContent === "默认图片相册"');assert.equal(await execute('document.querySelector("button[role=switch][aria-label=跳过图片索引]").getAttribute("aria-checked")'),'false');await click('确认并索引');await waitFor('document.querySelector(".queue-editor")?.textContent.includes("已索引")');await click('收起');assert.equal((await execute('window.electronAPI.search({term:"UI_DEFAULT_IMAGE_0830"})')).total,1);
     await execute('document.querySelector("tbody tr").click()');
     const image=await window.webContents.capturePage();const screenshot=path.join(os.tmpdir(),'filem-ui-smoke.png');await fs.writeFile(screenshot,image.toPNG());process.stdout.write('UI screenshot: '+screenshot+'\n')
     assert.deepEqual(errors,[])
-    process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, whole-folder import, nested-file search/open/locate explicit index refresh regex controls and per-folder image-index toggles\n')
+    process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, in-place folder indexing, nested-file search/open/locate explicit index refresh regex controls and per-folder image-index toggles\n')
     exitCode=0
+  // 无论断言是否成功，都关闭测试窗口并清理超时计时器。
   } finally { clearTimeout(timeout); if (window && !window.isDestroyed()) window.destroy(); requestQuit() }
 }
 main().catch(error => { process.stderr.write(error.stack+'\n'); requestQuit() })

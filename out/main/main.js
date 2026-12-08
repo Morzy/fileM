@@ -573,11 +573,13 @@ class LibraryService {
     if (!a) throw new Error("文件记录不存在");
     return a;
   }
+  // 返回资料项的实际位置，原地索引使用源目录，并同步缺失或恢复状态。
   async pathForAsset(id) {
     const a = await this.asset(id);
-    if (a.state === "deleted") throw new Error("文件已移入回收站");
-    const p = await this.checkedPath(a.libraryId, a.relativePath);
+    if (a.state === "deleted") throw new Error(a.storageMode === "reference" ? "文件夹索引已移除" : "文件已移入回收站");
+    const p = a.storageMode === "reference" ? a.sourcePath : await this.checkedPath(a.libraryId, a.relativePath);
     const s = await stat(p);
+    if (s && a.storageMode === "reference" && path.relative(p, await node_fs.promises.realpath(p)) !== "") throw new Error("原文件夹路径已被重定向");
     if (s && (await node_fs.promises.lstat(p)).isDirectory() !== (a.kind === "directory")) throw new Error("资料项类型与实际路径不一致，请检查文件或文件夹");
     if (!s) {
       await request({
@@ -626,6 +628,7 @@ class LibraryService {
       });
     });
   }
+  // 检查导入来源并识别已纳管路径，文件夹仅扫描元信息以准备原地索引。
   async prepare(libraryId, sources) {
     await this.library(libraryId);
     if (!Array.isArray(sources) || sources.length > 1e3) throw new Error("一次最多选择 1000 个文件或文件夹");
@@ -644,8 +647,10 @@ class LibraryService {
       const canonical = await node_fs.promises.realpath(source);
       const kind = (await node_fs.promises.lstat(source)).isDirectory() ? "directory" : "file";
       if (kind === "directory" && libs.some((l) => path.relative(canonical, l.root) === "" || within(canonical, l.root))) throw new Error("不能导入资料库根目录或包含资料库的上级目录");
-      let existing;
+      let existing = await request({ operation: "assetAtSource", source: canonical });
+      if (existing && path.relative(canonical, existing.sourcePath) !== "" && within(canonical, existing.sourcePath)) throw new Error("文件夹包含已单独纳管的资料项，不能整体导入");
       for (const l of libs) {
+        if (existing) break;
         if (within(l.root, canonical)) existing = await request({
           operation: "assetContainingPath",
           libraryId: l.id,
@@ -661,7 +666,13 @@ class LibraryService {
       const fileName = validation.filename(path.basename(source));
       const ext = path.extname(fileName).toLowerCase();
       const category = kind === "directory" ? "其他" : [".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".m4v", ".flv", ".ts"].includes(ext) ? "视频" : [".pdf", ".txt", ".md", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".epub"].includes(ext) ? "文档" : "其他";
-      const entries = kind === "directory" && !existing ? await scanDirectoryAsset(canonical, () => this.checkCancelled()) : void 0;
+      const entries = kind === "directory" && !existing ? await scanDirectoryAsset(
+        canonical,
+        // 在目录遍历期间响应取消，保留全部源文件。
+        () => {
+          this.checkCancelled();
+        }
+      ) : void 0;
       result.push({
         kind,
         source: canonical,
@@ -671,7 +682,17 @@ class LibraryService {
         existing
       });
     }
-    return result.filter((item) => !result.some((parent) => parent !== item && parent.kind === "directory" && within(parent.source, item.source)));
+    return result.filter(
+      // 判断当前来源是否已由同批选择的父目录覆盖。
+      (item) => {
+        return !result.some(
+          // 查找包含当前来源的文件夹。
+          (parent) => {
+            return parent !== item && parent.kind === "directory" && within(parent.source, item.source);
+          }
+        );
+      }
+    );
   }
   async edit(id, value) {
     if (this.busy) throw new Error("请等待文件操作完成后修改信息");
@@ -704,24 +725,125 @@ class LibraryService {
     }
     return hash.digest("hex");
   }
+  // 导入时将独立文件移动归档，文件夹则仅建立原地索引。
   async importFile(libraryId, source, categoryId, value, taskId = node_crypto.randomUUID(), options = {}) {
     if (!validation.object(options) || options.skipImageIndex !== void 0 && typeof options.skipImageIndex !== "boolean") throw new Error("图片索引选项必须是布尔值");
-    return this.exclusive(async () => {
-      this.activeId = taskId;
-      const p = (await this.prepare(libraryId, [source]))[0];
-      if (p.existing) return p.existing;
-      if (p.kind !== "directory" && options.skipImageIndex) throw new Error("跳过图片索引仅适用于文件夹导入");
-      return this.transfer("import", libraryId, p.source, categoryId, p.fileName, validation.metadata(value), void 0, taskId, options);
-    });
+    return this.exclusive(
+      // 根据来源类型选择移动归档或原地索引。
+      async () => {
+        this.activeId = taskId;
+        const p = (await this.prepare(libraryId, [source]))[0];
+        if (p.existing) return p.existing;
+        if (p.kind !== "directory" && options.skipImageIndex) throw new Error("跳过图片索引仅适用于文件夹导入");
+        if (p.kind === "directory") return this.referenceTask("import", libraryId, p.source, categoryId, p.fileName, validation.metadata(value), taskId, void 0, options);
+        return this.transfer("import", libraryId, p.source, categoryId, p.fileName, validation.metadata(value), void 0, taskId, options);
+      }
+    );
   }
+  // 更新名称和分类；原地索引只修改记录，归档资料继续执行文件移动。
   async relocate(id, categoryId, newName, taskId = node_crypto.randomUUID()) {
-    return this.exclusive(async () => {
-      const a = await this.asset(id);
-      const source = await this.pathForAsset(id);
-      newName = validation.filename(newName);
-      if (categoryId === a.categoryId && newName === a.fileName) return a;
-      return this.transfer(categoryId === a.categoryId ? "rename" : "move", a.libraryId, source, categoryId, newName, validation.metadata(a), a, taskId);
-    });
+    return this.exclusive(
+      // 按资料存储方式更新逻辑分类或实际文件位置。
+      async () => {
+        const a = await this.asset(id);
+        newName = validation.filename(newName);
+        if (categoryId === a.categoryId && newName === a.fileName) return a;
+        if (a.storageMode === "reference") return this.referenceTask(categoryId === a.categoryId ? "rename" : "move", a.libraryId, a.sourcePath, categoryId, newName, validation.metadata(a), taskId, a);
+        const source = await this.pathForAsset(id);
+        return this.transfer(categoryId === a.categoryId ? "rename" : "move", a.libraryId, source, categoryId, newName, validation.metadata(a), a, taskId);
+      }
+    );
+  }
+  // 为原地文件夹导入、改名、换分类或移除索引创建可恢复的记录事务。
+  async referenceTask(kind, libraryId, source, categoryId, name, m, taskId, previous, options = {}) {
+    if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error("无效的任务 ID");
+    this.activeId = taskId;
+    const categories = await request({ operation: "categories", libraryId });
+    const category = categories.find(
+      // 只允许使用所属资料库的分类。
+      (c) => {
+        return c.id === validation.positiveId(categoryId);
+      }
+    );
+    if (!category) throw new Error("分类不属于此资料库，请选择或新增分类");
+    const original = validation.filename(name);
+    let relativePath = "";
+    for (let suffix = 0; suffix < 1e5; suffix++) {
+      this.checkCancelled();
+      name = suffix ? validation.filename(original + " (" + suffix + ")") : original;
+      relativePath = category.name + "/" + name;
+      const collision = await request({ operation: "assetByPath", libraryId, relativePath });
+      if (!collision || collision.id === previous?.id || kind === "delete") break;
+      if (suffix === 99999) throw new Error("同名资料过多");
+    }
+    const sourceIdentity = previous ? { dev: 0, ino: 0, size: previous.size, mtimeMs: Date.parse(previous.modifiedAt) } : await stat(source);
+    if (!sourceIdentity) throw new Error("源文件夹不存在");
+    const task = {
+      id: taskId,
+      kind,
+      libraryId,
+      assetId: previous?.id,
+      source,
+      target: source,
+      sourceIdentity,
+      stage: "planned",
+      createdAt: (/* @__PURE__ */ new Date()).toISOString(),
+      asset: {
+        ...m,
+        kind: "directory",
+        storageMode: "reference",
+        libraryId,
+        categoryId,
+        relativePath,
+        fileName: name,
+        originalName: previous?.originalName || path.basename(source),
+        sourcePath: source,
+        skipImageIndex: previous?.skipImageIndex ?? options.skipImageIndex ?? false,
+        size: previous?.size ?? 0,
+        importedAt: previous?.importedAt || (/* @__PURE__ */ new Date()).toISOString(),
+        modifiedAt: previous?.modifiedAt || new Date(sourceIdentity.mtimeMs).toISOString(),
+        state: kind === "delete" ? "deleted" : previous?.state || "active"
+      }
+    };
+    await request({ operation: "taskBegin", task });
+    this.notify({ ...task, entries: void 0 });
+    try {
+      return await this.finishReference(task);
+    } catch (error) {
+      if (this.cancelled) await this.save(task, "cancelled", error.message);
+      throw error;
+    }
+  }
+  // 完成原地索引事务，仅扫描目录属性，并原子保存资料、内部索引和完成状态。
+  async finishReference(task) {
+    const persisted = await request({ operation: "taskDetail", id: task.id });
+    if (persisted?.stage === "done" && persisted.assetId) return this.asset(persisted.assetId);
+    if (task.kind === "import") {
+      const current = await stat(task.source);
+      if (!current || !sameFile(current, task.sourceIdentity) || path.relative(task.source, await node_fs.promises.realpath(task.source)) !== "") throw new Error("源文件夹缺失或已被替换，请重新导入");
+      const entries = await scanDirectoryAsset(
+        task.source,
+        // 目录扫描期间检查取消标记，整个过程保留原文件。
+        () => {
+          this.checkCancelled();
+        }
+      );
+      task.asset.size = entries.reduce(
+        // 累计文件大小用于展示，不读取文件内容。
+        (sum, entry) => {
+          return sum + (entry.kind === "file" ? entry.sourceIdentity.size : 0);
+        },
+        0
+      );
+      task.entries = entries;
+      task.asset.modifiedAt = new Date(current.mtimeMs).toISOString();
+    }
+    this.checkCancelled();
+    const a = await request({ operation: "commit", task });
+    task.assetId = a.id;
+    task.stage = "done";
+    this.notify({ ...task, entries: void 0 });
+    return a;
   }
   async transfer(kind, libraryId, source, categoryId, name, m, previous, taskId = node_crypto.randomUUID(), options = {}) {
     if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error("无效的任务 ID");
@@ -986,115 +1108,133 @@ class LibraryService {
     }
     throw error;
   }
+  // 移除原地文件夹的索引记录，归档资料则按原流程移入系统回收站。
   async delete(id) {
-    return this.exclusive(async () => {
-      const a = await this.asset(id), source = await this.pathForAsset(id);
-      const task = {
-        id: node_crypto.randomUUID(),
-        kind: "delete",
-        libraryId: a.libraryId,
-        assetId: id,
-        source,
-        target: source,
-        sourceIdentity: await stat(source),
-        asset: {
-          ...a,
-          state: "deleted"
-        },
-        stage: "planned",
-        createdAt: (/* @__PURE__ */ new Date()).toISOString()
-      };
-      await this.save(task);
-      try {
-        await this.trash(source);
-        await request({
-          operation: "commit",
-          task
-        });
-        await this.save(task, "done");
-      } catch (e) {
-        const stillThere = await stat(source);
-        await this.save(task, stillThere ? "failed" : "needs-review", e.message);
-        throw e;
-      }
-    });
-  }
-  async recover(onlyId) {
-    return this.exclusive(async () => {
-      const tasks = await request({
-        operation: "tasks"
-      });
-      for (const summary of tasks) {
-        if (onlyId && summary.id !== onlyId || terminal.has(summary.stage)) continue;
-        const task = await request({
-          operation: "taskDetail",
-          id: summary.id
-        });
-        if (onlyId && task.id !== onlyId || terminal.has(task.stage)) continue;
-        this.activeId = task.id;
-        this.cancelled = false;
+    return this.exclusive(
+      // 根据存储模式选择仅移除索引或删除实际归档文件。
+      async () => {
+        const a = await this.asset(id);
+        if (a.state === "deleted") throw new Error("资料项已删除");
+        if (a.storageMode === "reference") {
+          await this.referenceTask("delete", a.libraryId, a.sourcePath, a.categoryId, a.fileName, validation.metadata(a), node_crypto.randomUUID(), a);
+          return;
+        }
+        const source = await this.pathForAsset(id);
+        const task = {
+          id: node_crypto.randomUUID(),
+          kind: "delete",
+          libraryId: a.libraryId,
+          assetId: id,
+          source,
+          target: source,
+          sourceIdentity: await stat(source),
+          asset: {
+            ...a,
+            state: "deleted"
+          },
+          stage: "planned",
+          createdAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        await this.save(task);
         try {
-          await this.library(task.libraryId);
-          if (task.kind === "delete") {
-            const current = await stat(await this.checkedPath(task.libraryId, task.asset.relativePath));
-            if (!current) {
-              await request({
-                operation: "commit",
-                task
-              });
-              await this.save(task, "done");
-            } else await this.save(task, "needs-review", "删除任务中断，文件仍存在；请检查后重新删除");
-            continue;
-          }
-          if (await this.checkedPath(task.libraryId, task.asset.relativePath) !== task.target) throw new Error("任务目标路径不一致，需人工检查");
-          if (["committed", "pending-cleanup"].includes(task.stage)) {
-            await this.cleanupSource(task);
-            continue;
-          }
-          if (task.asset.kind === "directory") {
-            const target2 = await stat(task.target);
-            if (!target2) {
-              task.targetIdentity = void 0;
-              await this.createTarget(task);
-            } else if (task.stage !== "ready") {
-              await this.directoryTransfer.verifySource(task);
-              await this.directoryTransfer.removeTarget(task);
-              task.targetIdentity = void 0;
-              await this.createTarget(task);
+          await this.trash(source);
+          await request({
+            operation: "commit",
+            task
+          });
+          await this.save(task, "done");
+        } catch (e) {
+          const stillThere = await stat(source);
+          await this.save(task, stillThere ? "failed" : "needs-review", e.message);
+          throw e;
+        }
+      }
+    );
+  }
+  // 恢复未完成任务，原地索引仅重建记录，历史搬运任务继续校验和清理。
+  async recover(onlyId) {
+    return this.exclusive(
+      // 遍历未完成任务并按其持久化存储方式恢复。
+      async () => {
+        const tasks = await request({
+          operation: "tasks"
+        });
+        for (const summary of tasks) {
+          if (onlyId && summary.id !== onlyId || terminal.has(summary.stage)) continue;
+          const task = await request({
+            operation: "taskDetail",
+            id: summary.id
+          });
+          if (onlyId && task.id !== onlyId || terminal.has(task.stage)) continue;
+          this.activeId = task.id;
+          this.cancelled = false;
+          try {
+            if (task.asset.storageMode === "reference") {
+              await this.finishReference(task);
+              continue;
             }
-            await this.finish(task);
-            continue;
-          }
-          const target = await stat(task.target), source = await stat(task.source);
-          if (!target) {
-            if (!source || !unchanged(source, task.sourceIdentity)) throw new Error("源文件缺失或已变更，不能恢复");
-            task.targetIdentity = void 0;
-            task.digest = void 0;
-            await this.createTarget(task);
-            await this.finish(task);
-            continue;
-          }
-          if (!task.targetIdentity && source && unchanged(source, task.sourceIdentity) && sameFile(source, target)) task.targetIdentity = target;
-          if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) throw new Error("目标归属无法确认，请检查后处理，软件不会删除该文件");
-          if (!task.digest) {
-            if (!source || !unchanged(source, task.sourceIdentity)) throw new Error("无法核验源文件");
-            const digest = await this.digest(task.source);
-            if (digest !== await this.digest(task.target)) {
-              await node_fs.promises.unlink(task.target);
+            await this.library(task.libraryId);
+            if (task.kind === "delete") {
+              const current = await stat(await this.checkedPath(task.libraryId, task.asset.relativePath));
+              if (!current) {
+                await request({
+                  operation: "commit",
+                  task
+                });
+                await this.save(task, "done");
+              } else await this.save(task, "needs-review", "删除任务中断，文件仍存在；请检查后重新删除");
+              continue;
+            }
+            if (await this.checkedPath(task.libraryId, task.asset.relativePath) !== task.target) throw new Error("任务目标路径不一致，需人工检查");
+            if (["committed", "pending-cleanup"].includes(task.stage)) {
+              await this.cleanupSource(task);
+              continue;
+            }
+            if (task.asset.kind === "directory") {
+              const target2 = await stat(task.target);
+              if (!target2) {
+                task.targetIdentity = void 0;
+                await this.createTarget(task);
+              } else if (task.stage !== "ready") {
+                await this.directoryTransfer.verifySource(task);
+                await this.directoryTransfer.removeTarget(task);
+                task.targetIdentity = void 0;
+                await this.createTarget(task);
+              }
+              await this.finish(task);
+              continue;
+            }
+            const target = await stat(task.target), source = await stat(task.source);
+            if (!target) {
+              if (!source || !unchanged(source, task.sourceIdentity)) throw new Error("源文件缺失或已变更，不能恢复");
               task.targetIdentity = void 0;
+              task.digest = void 0;
               await this.createTarget(task);
               await this.finish(task);
               continue;
             }
-            task.digest = digest;
-            await this.save(task, "ready");
+            if (!task.targetIdentity && source && unchanged(source, task.sourceIdentity) && sameFile(source, target)) task.targetIdentity = target;
+            if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) throw new Error("目标归属无法确认，请检查后处理，软件不会删除该文件");
+            if (!task.digest) {
+              if (!source || !unchanged(source, task.sourceIdentity)) throw new Error("无法核验源文件");
+              const digest = await this.digest(task.source);
+              if (digest !== await this.digest(task.target)) {
+                await node_fs.promises.unlink(task.target);
+                task.targetIdentity = void 0;
+                await this.createTarget(task);
+                await this.finish(task);
+                continue;
+              }
+              task.digest = digest;
+              await this.save(task, "ready");
+            }
+            await this.finish(task);
+          } catch (e) {
+            await this.save(task, "needs-review", e.message);
           }
-          await this.finish(task);
-        } catch (e) {
-          await this.save(task, "needs-review", e.message);
         }
       }
-    });
+    );
   }
 }
 class ConfigStore {

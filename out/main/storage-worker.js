@@ -79,13 +79,21 @@ class JsonlStore {
   records = new Map(recordTypes.map((t) => [t, /* @__PURE__ */ new Map()]));
   counters = initialCounters();
   sequence = 0;
+  // 事务日志 journal.jsonl 的路径，保存增量变更，供启动时恢复快照之后的数据。
   journalPath;
+  // 数据目录中 .storage.lock 的路径，用于防止多个 FileM 实例同时使用同一份存储。
   lockPath;
+  // 当前存储实例的唯一标识，写入锁文件，并在释放锁时确认锁仍属于本实例。
   owner = node_crypto.randomUUID();
+  // 获取锁时记录的文件信息，通过设备号和 inode 确认锁文件未被替换，避免误删其他实例的锁。
   lockIdentity;
+  // 已打开的事务日志文件句柄，用于追加事务、同步到磁盘和清空日志；未初始化或关闭后为空。
   journal;
+  // 串行操作队列的尾部 Promise，让事务提交和快照压缩依次执行，并供关闭存储时等待。
   pending = Promise.resolve();
+  // 日志写入或同步失败后的错误信息；非空时阻止后续提交和压缩，等待重启恢复。
   failure = "";
+  // 标记存储是否已关闭，防止关闭后再次初始化、提交事务或压缩快照。
   closed = false;
   assertHealthy() {
     if (this.failure) throw new Error(this.failure);
@@ -381,11 +389,14 @@ class StorageEngine {
   rows(type) {
     return this.store.values(type);
   }
+  // 验证资料元信息及存储模式，原地索引必须指向绝对路径的文件夹。
   checkAsset(a) {
     validation.positiveId(a.id);
     validation.positiveId(a.libraryId);
     validation.positiveId(a.categoryId);
     validation.metadata(a);
+    if (a.storageMode !== void 0 && !["managed", "reference"].includes(a.storageMode)) throw new Error("资料存储模式无效");
+    if (a.storageMode === "reference" && (a.kind !== "directory" || typeof a.sourcePath !== "string" || !path.isAbsolute(a.sourcePath) || a.sourcePath.includes("\0"))) throw new Error("原地索引必须使用文件夹绝对路径");
     if (a.skipImageIndex !== void 0 && typeof a.skipImageIndex !== "boolean") throw new Error("图片索引选项无效");
     if (a.kind !== "directory" && a.skipImageIndex) throw new Error("图片索引选项仅适用于文件夹");
     if (!["file", "directory"].includes(a.kind) || !["active", "pending-cleanup", "missing", "deleted"].includes(a.state) || !Number.isSafeInteger(a.size) || a.size < 0) throw new Error("资产类型、状态或大小无效");
@@ -448,13 +459,17 @@ class StorageEngine {
       text: values.join("\n").toLowerCase()
     };
   }
+  // 为资料建立搜索字段，原地索引包含真实源目录而非虚构的归档位置。
   parentFields(a) {
     const l = this.store.get("library", a.libraryId);
-    return this.fields([a.fileName, a.relativePath, path.join(l.root, ...a.relativePath.split("/")), a.title, a.company, ...a.tags, a.description, a.rawText, JSON.stringify(a.extra)]);
+    const actualPath = a.storageMode === "reference" ? a.sourcePath : path.join(l.root, ...a.relativePath.split("/"));
+    return this.fields([a.fileName, a.relativePath, actualPath, a.title, a.company, ...a.tags, a.description, a.rawText, JSON.stringify(a.extra)]);
   }
+  // 为内部文件建立名称、相对路径及真实绝对路径搜索字段。
   childFields(f) {
     const a = this.store.get("asset", f.assetId), l = this.store.get("library", a.libraryId);
-    return this.fields([f.fileName, f.relativePath, path.join(l.root, ...a.relativePath.split("/"), ...f.relativePath.split("/"))]);
+    const root = a.storageMode === "reference" ? a.sourcePath : path.join(l.root, ...a.relativePath.split("/"));
+    return this.fields([f.fileName, f.relativePath, path.join(root, ...f.relativePath.split("/"))]);
   }
   rebuild() {
     this.assetFields.clear();
@@ -685,6 +700,7 @@ class StorageEngine {
       total: files.length
     };
   }
+  // 分派存储请求，并以日志事务原子保存资料、索引和任务状态。
   async command(r) {
     if (r.operation === "close") {
       await this.store.close();
@@ -747,11 +763,20 @@ class StorageEngine {
         return this.asset(r.id);
       case "assetByPath":
         return this.asset(this.assetPaths.get(this.assetPath(r.libraryId, r.relativePath)) || 0);
+      case "assetAtSource":
+        return this.asset(this.rows("asset").find(
+          // 匹配源目录本身、它的内部路径或包含它的父目录。
+          (a) => {
+            if (a.storageMode !== "reference" || a.state === "deleted") return false;
+            const source = normalized(a.sourcePath), target = normalized(r.source);
+            return source === target || target.startsWith(source + path.sep) || source.startsWith(target + path.sep);
+          }
+        )?.id || 0);
       case "assetContainingPath": {
         const parts = r.relativePath.split("/");
         while (parts.length >= 2) {
           const id = this.assetPaths.get(this.assetPath(r.libraryId, parts.join("/"))), a = id ? this.asset(id) : void 0;
-          if (a && (parts.length === r.relativePath.split("/").length || a.kind === "directory")) return a;
+          if (a && a.storageMode !== "reference" && (parts.length === r.relativePath.split("/").length || a.kind === "directory")) return a;
           parts.pop();
         }
         return void 0;
@@ -864,6 +889,8 @@ class StorageEngine {
       case "tasks":
         return this.rows("task").filter((t) => !terminal.has(t.stage));
       case "commit": {
+        const persisted = this.store.get("task", r.task.id);
+        if (r.task.asset.storageMode === "reference" && persisted?.stage === "done" && persisted.assetId) return this.asset(persisted.assetId);
         const task = r.task, id = task.assetId || ++counters.asset, a = {
           ...task.asset,
           ...validation.metadata(task.asset),
@@ -881,9 +908,9 @@ class StorageEngine {
         }, this.taskChange({
           ...task,
           assetId: id,
-          stage: "committed"
+          stage: a.storageMode === "reference" ? "done" : "committed"
         })];
-        if (a.kind === "directory" && task.kind !== "delete") changes.push(...this.fileChanges(a, Array.from(this.entriesByTask.get(task.id)?.values() || []), counters));
+        if (a.kind === "directory" && task.kind !== "delete" && (a.storageMode !== "reference" || task.kind === "import")) changes.push(...this.fileChanges(a, a.storageMode === "reference" ? task.entries || [] : Array.from(this.entriesByTask.get(task.id)?.values() || []), counters));
         await this.persist(changes, counters);
         return this.asset(id);
       }

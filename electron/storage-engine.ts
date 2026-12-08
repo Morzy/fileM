@@ -61,14 +61,20 @@ export class StorageEngine {
     return this.store.values<T>(type);
   }
 
+  // 验证资料元信息及存储模式，原地索引必须指向绝对路径的文件夹。
   private checkAsset(a: StoredAsset): void {
+    // 校验资料标识与元信息，避免无效记录写入日志。
     positiveId(a.id);
     positiveId(a.libraryId);
     positiveId(a.categoryId);
     metadata(a);
+    // 历史记录没有存储模式时默认视为归档资料。
+    if (a.storageMode !== undefined && !['managed', 'reference'].includes(a.storageMode)) throw new Error('资料存储模式无效');
+    if (a.storageMode === 'reference' && (a.kind !== 'directory' || typeof a.sourcePath !== 'string' || !path.isAbsolute(a.sourcePath) || a.sourcePath.includes('\0'))) throw new Error('原地索引必须使用文件夹绝对路径');
     if (a.skipImageIndex !== undefined && typeof a.skipImageIndex !== 'boolean') throw new Error('图片索引选项无效');
     if (a.kind !== 'directory' && a.skipImageIndex) throw new Error('图片索引选项仅适用于文件夹');
     if (!['file', 'directory'].includes(a.kind) || !['active', 'pending-cleanup', 'missing', 'deleted'].includes(a.state) || !Number.isSafeInteger(a.size) || a.size < 0) throw new Error('资产类型、状态或大小无效');
+    // 原地索引的分类路径用于逻辑组织，仍需符合所属资料库的分类规则。
     const category = this.store.get<Category>('category', a.categoryId);
     if (!this.store.get<Library>('library', a.libraryId) || !category || category.libraryId !== a.libraryId) throw new Error('分类不属于所属资料库');
     if (a.relativePath !== category.name + '/' + filename(a.fileName) || typeof a.originalName !== 'string' || typeof a.sourcePath !== 'string') throw new Error('资产路径格式错误');
@@ -133,15 +139,23 @@ export class StorageEngine {
     };
   }
 
+  // 为资料建立搜索字段，原地索引包含真实源目录而非虚构的归档位置。
   private parentFields(a: StoredAsset): Fields {
+    // 根据存储方式生成可搜索的实际路径。
     const l = this.store.get<Library>('library', a.libraryId)!;
-    return this.fields([a.fileName, a.relativePath, path.join(l.root, ...a.relativePath.split('/')), a.title, a.company, ...a.tags, a.description, a.rawText, JSON.stringify(a.extra)]);
+    const actualPath = a.storageMode === 'reference' ? a.sourcePath : path.join(l.root, ...a.relativePath.split('/'));
+    // 同时保留分类、显示名称和用户填写的信息。
+    return this.fields([a.fileName, a.relativePath, actualPath, a.title, a.company, ...a.tags, a.description, a.rawText, JSON.stringify(a.extra)]);
   }
 
+  // 为内部文件建立名称、相对路径及真实绝对路径搜索字段。
   private childFields(f: IndexedFile): Fields {
+    // 内部文件始终相对于资料项的实际根目录解析。
     const a = this.store.get<StoredAsset>('asset', f.assetId)!,
       l = this.store.get<Library>('library', a.libraryId)!;
-    return this.fields([f.fileName, f.relativePath, path.join(l.root, ...a.relativePath.split('/'), ...f.relativePath.split('/'))]);
+    const root = a.storageMode === 'reference' ? a.sourcePath : path.join(l.root, ...a.relativePath.split('/'));
+    // 返回搜索字段供普通搜索和正则搜索共用。
+    return this.fields([f.fileName, f.relativePath, path.join(root, ...f.relativePath.split('/'))]);
   }
 
   private rebuild(): void {
@@ -399,15 +413,19 @@ export class StorageEngine {
     };
   }
 
+  // 分派存储请求，并以日志事务原子保存资料、索引和任务状态。
   async command(r: StorageCommand): Promise<unknown> {
+    // 关闭请求先释放存储资源，其余请求要求存储健康。
     if (r.operation === 'close') {
       await this.store.close();
       return;
     }
     this.store.assertHealthy();
+    // 使用独立计数器副本，事务失败时不消耗记录 ID。
     const counters = {
       ...this.store.counters
     };
+    // 按请求类型读取记录或构建需要原子持久化的变更。
     switch (r.operation) {
       case 'libraries':
         return this.rows<Library>('library').sort((a, b) => a.id - b.id);
@@ -463,13 +481,24 @@ export class StorageEngine {
         return this.asset(r.id);
       case 'assetByPath':
         return this.asset(this.assetPaths.get(this.assetPath(r.libraryId, r.relativePath)) || 0);
+      case 'assetAtSource':
+        // 跨资料库检查原地索引覆盖的来源，防止内部文件被再次移动归档。
+        return this.asset(this.rows<StoredAsset>('asset').find(
+          // 匹配源目录本身、它的内部路径或包含它的父目录。
+          a => {
+            // 已移除的索引不再占用源目录。
+            if (a.storageMode !== 'reference' || a.state === 'deleted') return false;
+            const source = normalized(a.sourcePath), target = normalized(r.source);
+            // 使用目录边界判断包含关系，避免同名前缀目录互相误匹配。
+            return source === target || target.startsWith(source + path.sep) || source.startsWith(target + path.sep);
+          })?.id || 0);
       case 'assetContainingPath':
         {
           const parts = r.relativePath.split('/');
           while (parts.length >= 2) {
             const id = this.assetPaths.get(this.assetPath(r.libraryId, parts.join('/'))),
               a = id ? this.asset(id) : undefined;
-            if (a && (parts.length === r.relativePath.split('/').length || a.kind === 'directory')) return a;
+            if (a && a.storageMode !== 'reference' && (parts.length === r.relativePath.split('/').length || a.kind === 'directory')) return a;
             parts.pop();
           }
           return undefined;
@@ -591,6 +620,9 @@ export class StorageEngine {
         return this.rows<FileTask>('task').filter(t => !terminal.has(t.stage));
       case 'commit':
         {
+          // 原地索引的完成状态与资料一起持久化，回包丢失后重复提交可直接返回。
+          const persisted = this.store.get<FileTask>('task', r.task.id);
+          if (r.task.asset.storageMode === 'reference' && persisted?.stage === 'done' && persisted.assetId) return this.asset(persisted.assetId);
           const task = r.task,
             id = task.assetId || ++counters.asset,
             a: StoredAsset = {
@@ -610,9 +642,11 @@ export class StorageEngine {
           }, this.taskChange({
             ...task,
             assetId: id,
-            stage: 'committed'
+            stage: a.storageMode === 'reference' ? 'done' : 'committed'
           })];
-          if (a.kind === 'directory' && task.kind !== 'delete') changes.push(...this.fileChanges(a, Array.from(this.entriesByTask.get(task.id)?.values() || []), counters));
+          // 原地导入直接提交扫描清单；改名和换分类保留原内部索引及其 ID。
+          if (a.kind === 'directory' && task.kind !== 'delete' && (a.storageMode !== 'reference' || task.kind === 'import')) changes.push(...this.fileChanges(a, a.storageMode === 'reference' ? task.entries || [] : Array.from(this.entriesByTask.get(task.id)?.values() || []), counters));
+          // 资料、内部文件和任务完成状态在同一个事务中提交。
           await this.persist(changes, counters);
           return this.asset(id);
         }
