@@ -659,100 +659,159 @@ export class LibraryService {
     throw new Error('同名文件夹过多，无法分配目标名称');
   }
 
-  // 创建不覆盖已有内容的目标文件，Windows 使用可写句柄同步后校验；目录交给专用搬运流程。
+  // 创建文件目标时优先直接重命名，仅跨文件系统才复制并校验；目录沿用专用搬运流程。
   private async createTarget(task: FileTask): Promise<void> {
-    // 按资料类型选择文件或目录搬运，再确认源文件仍与任务计划一致。
+    // 按资料类型分流，并验证源文件仍与任务计划一致。
     if (task.asset.kind === 'directory') return this.createDirectoryTarget(task);
-    const original = task.asset.fileName;
-    const ext = path.extname(original),
-      stem = original.slice(0, original.length - ext.length);
+    const original = task.asset.fileName, ext = path.extname(original), stem = original.slice(0, original.length - ext.length);
     const category = task.asset.relativePath.split('/')[0];
     const source = await stat(task.source);
     if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件已变更，请重新导入');
-    // 逐个尝试目标名称，避免覆盖已有文件或资料记录。
+    // 独占保留目标名称，普通文件和资料记录的同名冲突都不能覆盖。
     for (let suffix = 0; suffix < 100000; suffix++) {
       this.checkCancelled();
       const name = suffix ? filename(stem + ' (' + suffix + ')' + ext) : original;
       task.asset.fileName = name;
       task.asset.relativePath = category + '/' + name;
       task.target = await this.checkedPath(task.libraryId, task.asset.relativePath);
-      if (task.target === task.source || (await dataStore.request({
-        operation: 'assetByPath',
-        libraryId: task.libraryId,
-        relativePath: task.asset.relativePath
-      }))) continue;
-      await this.save(task, 'planned');
-      let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+      if (task.target === task.source || await dataStore.request({ operation: 'assetByPath', libraryId: task.libraryId, relativePath: task.asset.relativePath })) continue;
       try {
-        // 同盘优先创建硬链接，不支持硬链接时才独占创建复制目标。
-        try {
-          await fs.link(task.source, task.target);
-        } catch (e) {
-          const code = (e as NodeJS.ErrnoException).code;
-          if (code === 'EEXIST') continue;
-          if (!['EXDEV', 'EPERM', 'EACCES', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(code || '')) throw e;
-          handle = await fs.open(task.target, 'wx');
-        }
-        // 保存目标归属，失败清理只能删除本任务创建的文件。
-        task.targetIdentity = identity(handle ? await handle.stat() : await fs.lstat(task.target));
-        await this.save(task, 'target-created');
-        if (handle) {
-          // 复制模式分块读取和写入，允许用户取消并控制内存占用。
-          const reader = await fs.open(task.source, 'r');
-          try {
-            const buffer = Buffer.alloc(1024 * 1024);
-            let position = 0;
-            while (true) {
-              this.checkCancelled();
-              const {
-                bytesRead
-              } = await reader.read(buffer, 0, buffer.length, position);
-              if (!bytesRead) break;
-              let written = 0;
-              while (written < bytesRead) written += (await handle.write(buffer, written, bytesRead - written, position + written)).bytesWritten;
-              position += bytesRead;
-            }
-            await handle.sync();
-          } finally {
-            // 即使复制或同步失败，也释放源文件读取句柄。
-            await reader.close();
-          }
-          await handle.close();
-          handle = undefined;
-        } else {
-          // Windows 同步需要写权限且 r+ 不截断内容；其他平台保留只读同步以支持只读源文件。
-          const sync = await fs.open(task.target, process.platform === 'win32' ? 'r+' : 'r');
-          try {
-            await sync.sync();
-          } finally {
-            // 同步成功或失败都关闭目标句柄，避免影响后续移动和清理。
-            await sync.close();
-          }
-        }
-        // 核验两端内容和源文件身份，确认目标完整后才能提交资料记录。
-        this.checkCancelled();
-        task.digest = await this.digest(task.source);
-        if (task.digest !== (await this.digest(task.target))) throw new Error('文件内容校验失败，源文件保留');
-        const after = await stat(task.source);
-        if (!after || !unchanged(after, task.sourceIdentity)) throw new Error('复制期间源文件发生变化');
-        task.targetIdentity = (await stat(task.target))!;
-        await syncDirectory(path.dirname(task.target));
-        // 标记目标就绪，提交成功前始终保留源文件。
-        await this.save(task, 'ready');
+        // 重命名成功后不读取文件内容；系统确认跨盘时才进入复制分支。
+        if (await this.renameTarget(task)) return;
+        await this.copyTarget(task);
         return;
-      } catch (e) {
-        // 名称冲突继续尝试，其余错误交给上层回滚，不能忽略实际同步失败。
-        if ((e as NodeJS.ErrnoException).code === 'EEXIST' && !task.targetIdentity) continue;
-        throw e;
-      } finally {
-        // 释放复制分支可能遗留的目标句柄。
-        await handle?.close();
+      } catch (error) {
+        // 独占创建遇到同名文件时继续分配名称，其余错误交给任务回退处理。
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST' && !task.targetIdentity && !task.reservationIdentity) continue;
+        throw error;
       }
     }
     throw new Error('同名文件过多，无法分配目标名称');
   }
 
+  // 为目标名称创建本任务的占位文件，然后直接重命名；跨盘时撤销占位并返回复制分支。
+  private async renameTarget(task: FileTask): Promise<boolean> {
+    // 先保存移动意图，重命名与存储提交之间中断时可通过源文件身份恢复。
+    task.transferMode = 'rename';
+    task.reservationIdentity = undefined;
+    task.targetIdentity = undefined;
+    await this.save(task, 'planned');
+    const reservation = await fs.open(task.target, 'wx');
+    try {
+      // 持久化占位归属后再移动，Windows 下必须先关闭占位句柄。
+      task.reservationIdentity = identity(await reservation.stat());
+      await this.save(task, 'planned');
+    } finally {
+      await reservation.close();
+    }
+    // 移动前再次核验源文件和占位归属，拒绝覆盖被外部替换的路径。
+    const source = await stat(task.source), target = await stat(task.target);
+    if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件已变更，请重新导入');
+    if (!target || !unchanged(target, task.reservationIdentity!)) throw new Error('目标占位文件已被替换，保留文件等待检查');
+    this.checkCancelled();
+    try {
+      await fs.rename(task.source, task.target);
+    } catch (error) {
+      // 只有跨文件系统错误才退回复制，权限或磁盘错误必须直接报告。
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+      const current = await stat(task.target);
+      if (!current || !unchanged(current, task.reservationIdentity!)) throw new Error('目标占位文件已被替换，不能退回复制');
+      await fs.unlink(task.target);
+      task.reservationIdentity = undefined;
+      task.transferMode = 'copy';
+      await this.save(task, 'planned');
+      return false;
+    }
+    // 重命名保留文件身份、容量和修改时间，无需计算整份内容摘要。
+    task.targetIdentity = await stat(task.target);
+    if (!task.targetIdentity || !unchanged(task.targetIdentity, task.sourceIdentity)) throw new Error('移动后的文件身份不一致，保留文件等待检查');
+    await syncDirectory(path.dirname(task.target));
+    if (path.dirname(task.source) !== path.dirname(task.target)) await syncDirectory(path.dirname(task.source));
+    await this.save(task, 'ready');
+    return true;
+  }
+
+  // 跨文件系统独占创建目标并分块复制，校验完整内容后保留源文件等待提交。
+  private async copyTarget(task: FileTask): Promise<void> {
+    // 保存复制模式并记录目标归属，失败时只允许移除本任务创建的副本。
+    task.transferMode = 'copy';
+    await this.save(task, 'planned');
+    const handle = await fs.open(task.target, 'wx');
+    try {
+      task.targetIdentity = identity(await handle.stat());
+      await this.save(task, 'target-created');
+      const reader = await fs.open(task.source, 'r');
+      try {
+        // 分块复制并响应取消，不将大文件完整加载到内存。
+        const buffer = Buffer.alloc(1024 * 1024);
+        let position = 0;
+        while (true) {
+          this.checkCancelled();
+          const { bytesRead } = await reader.read(buffer, 0, buffer.length, position);
+          if (!bytesRead) break;
+          let written = 0;
+          while (written < bytesRead) written += (await handle.write(buffer, written, bytesRead - written, position + written)).bytesWritten;
+          position += bytesRead;
+        }
+        // 使用复制时的可写句柄同步数据，满足 Windows 的权限要求。
+        await handle.sync();
+      } finally {
+        // 读取或同步失败时也释放源文件句柄。
+        await reader.close();
+      }
+    } finally {
+      // 目标句柄关闭后再进行校验和任务提交。
+      await handle.close();
+    }
+    // 跨盘复制核验两端内容与源文件属性，提交前不删除来源。
+    this.checkCancelled();
+    task.digest = await this.digest(task.source);
+    if (task.digest !== await this.digest(task.target)) throw new Error('文件内容校验失败，源文件保留');
+    const source = await stat(task.source);
+    if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('复制期间源文件发生变化');
+    task.targetIdentity = await stat(task.target);
+    await syncDirectory(path.dirname(task.target));
+    await this.save(task, 'ready');
+  }
+
+  // 未提交的直接移动失败或被取消时，独占恢复源路径，绝不删除唯一的数据文件。
+  private async rollbackRename(task: FileTask): Promise<void> {
+    // 如果目标仍是原占位，只移除本任务的空文件，来源保持不变。
+    const target = await stat(task.target);
+    if (!target) return;
+    if (task.reservationIdentity && unchanged(target, task.reservationIdentity)) {
+      await fs.unlink(task.target);
+      return;
+    }
+    // 数据已经移动时先核验其原身份，拒绝覆盖重新出现的源文件。
+    if (!unchanged(target, task.sourceIdentity)) throw new Error('移动目标已变更，保留文件等待人工检查');
+    const parent = path.dirname(task.source);
+    if (path.relative(parent, await fs.realpath(parent)) !== '') throw new Error('源目录已被重定向，不能回退移动');
+    const source = await stat(task.source);
+    if (!task.rollbackIdentity) {
+      if (source) throw new Error('源位置已有文件，移动目标保留，不能自动回退');
+      // 独占源名称并保存占位归属，回退中断后仍能安全恢复。
+      const reservation = await fs.open(task.source, 'wx');
+      try {
+        task.rollbackIdentity = identity(await reservation.stat());
+        await this.save(task);
+      } finally {
+        await reservation.close();
+      }
+    } else if (!source || !unchanged(source, task.rollbackIdentity)) {
+      throw new Error('回退源位置已变更，保留移动目标等待检查');
+    }
+    // 只将数据重命名到本任务创建的源占位，不执行复制或内容摘要。
+    const currentTarget = await stat(task.target), currentSource = await stat(task.source);
+    if (!currentTarget || !unchanged(currentTarget, task.sourceIdentity) || !currentSource || !unchanged(currentSource, task.rollbackIdentity!)) throw new Error('回退期间文件已变更');
+    await fs.rename(task.target, task.source);
+    await syncDirectory(parent);
+    if (parent !== path.dirname(task.target)) await syncDirectory(path.dirname(task.target));
+  }
+
+  // 核验目标归属，直接重命名检查原文件身份，复制和历史任务继续校验摘要。
   private async verifyTarget(task: FileTask): Promise<void> {
+    // 验证目标仍位于所属资料库，防止任务路径被替换。
     const target = await this.checkedPath(task.libraryId, task.asset.relativePath);
     if (target !== task.target) throw new Error('任务目标路径不一致');
     if (task.asset.kind === 'directory') {
@@ -760,16 +819,25 @@ export class LibraryService {
       return;
     }
     const s = await stat(target);
+    // 同盘移动没有复制内容，核对身份、大小和修改时间即可。
+    if (task.transferMode === 'rename') {
+      if (!s || !unchanged(s, task.sourceIdentity)) throw new Error('移动目标缺失或已变更，需人工检查');
+      return;
+    }
+    // 复制和历史硬链接任务必须核验完整摘要。
     if (!s || !task.targetIdentity || !sameFile(s, task.targetIdentity) || !task.digest || (await this.digest(target)) !== task.digest) throw new Error('目标文件缺失或已变更，需人工检查');
   }
 
+  // 提交已就绪的资料记录；直接移动只完成任务，复制成功后才清理源文件。
   private async finish(task: FileTask): Promise<Asset> {
+    // 取消与目标校验发生在资料提交前，失败时可回退直接移动。
     this.checkCancelled();
     await this.verifyTarget(task);
     if (task.asset.kind === 'directory') {
       await this.directoryTransfer.verifySource(task);
       await this.directoryTransfer.verify(task, true);
     }
+    // 原子提交资料与任务状态，提交回包丢失时由持久化状态判断是否回退。
     const a = await dataStore.request<Asset>({
       operation: 'commit',
       task
@@ -780,8 +848,8 @@ export class LibraryService {
       ...task,
       entries: undefined
     });
-    // Cancellation after commit keeps both files until a later explicit retry.
-    if (this.cancelled) {
+    // 复制任务提交后取消则暂缓删除来源；直接移动没有额外来源需要清理。
+    if (this.cancelled && task.transferMode !== 'rename') {
       await this.save(task, 'pending-cleanup', '已归档，源文件待清理');
       await dataStore.request({
         operation: 'state',
@@ -793,15 +861,19 @@ export class LibraryService {
         state: 'pending-cleanup'
       };
     }
+    // 完成重命名任务或清理已提交的复制来源。
     await this.cleanupSource(task);
     return this.asset(a.id);
   }
 
+  // 完成已提交任务，直接移动绝不删除重新出现的源路径，复制任务核验后清理来源。
   private async cleanupSource(task: FileTask): Promise<void> {
+    // 验证目标有效后才能结束任务或删除复制来源。
     try {
       await this.verifyTarget(task);
       if (task.asset.kind === 'directory') await this.directoryTransfer.cleanupSource(task);
-      const source = task.asset.kind === 'directory' ? undefined : await stat(task.source);
+      // 重命名已移走来源，原位置的新文件属于用户，不能当作待清理副本。
+      const source = task.asset.kind === 'directory' || task.transferMode === 'rename' ? undefined : await stat(task.source);
       if (source) {
         if (!unchanged(source, task.sourceIdentity) || (await this.digest(task.source)) !== task.digest) throw new Error('源文件已变更，保留源文件等待人工检查');
         // Recheck both identities immediately before unlinking.
@@ -810,6 +882,7 @@ export class LibraryService {
         await fs.unlink(task.source);
         await syncDirectory(path.dirname(task.source));
       }
+      // 目标和资料记录均已就绪，恢复正常状态并结束任务。
       await dataStore.request({
         operation: 'state',
         id: task.assetId!,
@@ -817,6 +890,7 @@ export class LibraryService {
       });
       await this.save(task, 'done');
     } catch (e) {
+      // 复制清理或目标校验失败时保留文件，持久化原因供后续恢复。
       await dataStore.request({
         operation: 'state',
         id: task.assetId!,
@@ -826,17 +900,20 @@ export class LibraryService {
     }
   }
 
+  // 失败时按持久化提交状态回退直接移动或清理副本，绝不误删唯一的数据文件。
   private async failed(task: FileTask, error: Error): Promise<never> {
-    // A lost database reply may still represent a committed transaction.
+    // 提交回包丢失也可能已成功提交，必须先读取状态再决定是否回退。
     let persisted: FileTask | undefined;
     try {
       persisted = (await dataStore.request<FileTask[]>({
         operation: 'tasks'
       })).find(t => t.id === task.id);
     } catch {
+      // 状态不可读时保留所有路径，避免将已提交文件移回或删除。
       throw new Error(error.message + '；任务记录暂不可读，保留全部文件，重启后恢复');
     }
     if (persisted && ['committed', 'pending-cleanup'].includes(persisted.stage)) {
+      // 已提交事务保留目标，恢复时仅检查并结束任务。
       await this.save(persisted, 'pending-cleanup', error.message);
       if (persisted.assetId) await dataStore.request({
         operation: 'state',
@@ -846,7 +923,13 @@ export class LibraryService {
       throw error;
     }
     try {
+      // 未提交的重命名任务恢复原位置，复制任务只删除归属明确的目标副本。
       await this.checkedPath(task.libraryId, task.asset.relativePath);
+      if (task.transferMode === 'rename') {
+        await this.rollbackRename(task);
+        await this.save(task, this.cancelled ? 'cancelled' : 'failed', error.message);
+        throw error;
+      }
       if (task.asset.kind === 'directory') await this.directoryTransfer.removeTarget(task);
       const target = task.asset.kind === 'directory' ? undefined : await stat(task.target);
       if (target) {
@@ -855,9 +938,40 @@ export class LibraryService {
       }
       await this.save(task, this.cancelled ? 'cancelled' : 'failed', error.message);
     } catch (cleanup) {
+      // 回退成功后的原错误直接返回；回退受阻时保留文件并标记需检查。
+      if (cleanup === error && ['cancelled', 'failed'].includes(task.stage)) throw error;
       await this.save(task, 'needs-review', error.message + '；' + (cleanup as Error).message);
     }
     throw error;
+  }
+
+  // 根据重命名前持久化的文件身份恢复同盘任务，或完成中断的回退。
+  private async recoverRename(task: FileTask): Promise<void> {
+    // 回退已经开始时只恢复源位置，不能再次把用户取消的移动提交。
+    const source = await stat(task.source), target = await stat(task.target);
+    if (task.rollbackIdentity) {
+      if (target) await this.rollbackRename(task);
+      else if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('回退文件缺失或已变更');
+      await this.save(task, 'failed', task.error || '已恢复中断的移动回退，可重新导入');
+      return;
+    }
+    // 重命名已经完成但任务阶段尚未保存时，通过原文件身份补记就绪状态。
+    if (target && unchanged(target, task.sourceIdentity)) {
+      task.targetIdentity = target;
+      await this.save(task, 'ready');
+      await this.finish(task);
+      return;
+    }
+    // 尚未移动时只移除本任务的空占位，重新执行移动或跨盘复制。
+    if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件缺失或已变更，不能恢复移动');
+    if (target) {
+      if (!task.reservationIdentity || !unchanged(target, task.reservationIdentity)) throw new Error('目标归属无法确认，保留文件等待检查');
+      await fs.unlink(task.target);
+    }
+    task.reservationIdentity = undefined;
+    task.targetIdentity = undefined;
+    await this.createTarget(task);
+    await this.finish(task);
   }
 
   // 移除原地文件夹的索引记录，归档资料则按原流程移入系统回收站。
@@ -949,6 +1063,11 @@ export class LibraryService {
             if ((await this.checkedPath(task.libraryId, task.asset.relativePath)) !== task.target) throw new Error('任务目标路径不一致，需人工检查');
             if (['committed', 'pending-cleanup'].includes(task.stage)) {
               await this.cleanupSource(task);
+              continue;
+            }
+            // 新同盘任务按重命名记录恢复，历史任务继续使用摘要与清单流程。
+            if (task.transferMode === 'rename') {
+              await this.recoverRename(task);
               continue;
             }
             if (task.asset.kind === 'directory') {

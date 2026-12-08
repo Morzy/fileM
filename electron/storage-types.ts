@@ -119,6 +119,11 @@ export interface DirectoryScanProgress {
 }
 export type TaskStage = 'planned' | 'target-created' | 'ready' | 'committed' | 'pending-cleanup' | 'done' | 'failed' | 'cancelled' | 'needs-review';
 export interface FileTask {
+  // 新文件任务优先直接重命名，跨文件系统时退回复制；未设置表示历史搬运任务。
+  transferMode?: 'rename' | 'copy';
+  // 独占占位文件用于保护目标名称和回退来源，避免覆盖已有文件。
+  reservationIdentity?: Identity;
+  rollbackIdentity?: Identity;
   // 扫描结束前总量未知，展示已发现的文件数、子目录数和累计容量。
   scanProgress?: DirectoryScanProgress;
   entries?: DirectoryEntry[];

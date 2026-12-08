@@ -80,13 +80,19 @@ async t => {
       assert.equal((await service.prepare(l2.id,[actual]))[0].existing.id,asset1.id)
       assert.equal((await service.importFile(l2.id,actual,await cat(l2.id,'其他'),m())).id,asset1.id)
     })
-    await t.test('Windows file sync requires writable handles for hard-link imports and directory transfers',
+    await t.test('Windows copies and historical directory hard links use writable sync handles',
       // 模拟 Windows 拒绝只读句柄同步，验证文件与历史目录搬运均可正常完成。
       async () => {
       // 保留真实文件操作，仅模拟 Windows FlushFileBuffers 的句柄权限限制。
-      const originalOpen=fs.open,platform=Object.getOwnPropertyDescriptor(process,'platform'); let synced=0,failSync=false;
+      const originalOpen=fs.open,originalRename=fs.rename,platform=Object.getOwnPropertyDescriptor(process,'platform'); let synced=0,failSync=false;
       // 在任意测试主机上选择 Windows 分支，模拟真实系统的同步权限要求。
       Object.defineProperty(process,'platform',{ ...platform,value:'win32' });
+      // 文件导入模拟跨盘以验证复制同步，目录搬运仍验证历史硬链接同步。
+      fs.rename=async (from,to) => {
+        // 仅让本测试的文件任务返回跨文件系统错误。
+        if(path.basename(from).startsWith('Windows同步') || path.basename(from)==='真实同步失败.txt') throw Object.assign(new Error('跨盘'),{ code:'EXDEV' });
+        return originalRename(from,to);
+      };
       // 为普通文件句柄注入同步权限检查，目录同步沿用真实实现。
       fs.open=async (...args) => {
         // 创建真实句柄，以继续验证文件内容和资源关闭行为。
@@ -104,7 +110,7 @@ async t => {
         return handle;
       };
       try {
-        // 同盘硬链接导入和后续改名均需同步目标文件，且不截断其内容。
+        // 跨盘复制导入和后续改名均需同步目标文件，且不截断其内容。
         const src=await source('Windows同步权限.txt','sync contents'),categoryId=await cat(l1.id,'其他');
         const a=await service.importFile(l1.id,src,categoryId,m()); assert.equal(await exists(src),false); assert.equal(await fs.readFile(await service.pathForAsset(a.id),'utf8'),'sync contents');
         await service.relocate(a.id,categoryId,'Windows同步改名.txt'); assert.equal(await fs.readFile(await service.pathForAsset(a.id),'utf8'),'sync contents');
@@ -137,19 +143,27 @@ async t => {
       } finally {
         // 恢复文件打开接口和平台标识，避免影响其他导入与恢复测试。
         fs.open=originalOpen;
+        fs.rename=originalRename;
         Object.defineProperty(process,'platform',platform);
       }
     });
-    await t.test('same-name collisions never overwrite; copy fallback validates contents',async () => {
+    await t.test('same-name collisions never overwrite; copy fallback validates contents',
+      // 模拟跨文件系统并验证同名文件不会被覆盖。
+      async () => {
+      // 准备已有同名文件，并让直接移动返回跨盘错误。
       const categoryId = await cat(l1.id,'其他'), target = path.join(l1.root,'其他','同名.zip')
       await fs.writeFile(target,'原有文件')
       const src = await source('同名.zip','新压缩包内容')
-      const originalLink = fs.link
-      fs.link = async () => { const e = new Error('different device'); e.code = 'EXDEV'; throw e }
+      const originalRename = fs.rename
+      // 强制进入跨盘复制分支。
+      fs.rename = async () => {
+        // 模拟源与目标位于不同文件系统。
+        throw Object.assign(new Error('different device'),{ code:'EXDEV' });
+      }
       try {
         const a = await service.importFile(l1.id,src,categoryId,m())
         assert.equal(a.fileName,'同名 (1).zip'); assert.equal(await fs.readFile(target,'utf8'),'原有文件'); assert.equal(await fs.readFile(await service.pathForAsset(a.id),'utf8'),'新压缩包内容'); assert.equal(await exists(src),false)
-      } finally { fs.link = originalLink }
+      } finally { fs.rename = originalRename }
     })
     await t.test('cross-library search, exact company/category filters, Unicode and literal punctuation',async () => {
       await service.importFile(l2.id,await source('第二库视频.mp4'),await cat(l2.id,'视频'),m())
@@ -185,19 +199,28 @@ async t => {
     })
     await t.test('cancel during transfer keeps source and removes only the owned target; busy blocks switching',async () => {
       let cancelledService
-      cancelledService = new LibraryService(async () => {},task => { if (task.stage === 'target-created') cancelledService.cancel(task.id) })
+      cancelledService = new LibraryService(async () => {},task => { if (task.stage === 'ready') cancelledService.cancel(task.id) })
       const src = await source('取消.bin',Buffer.alloc(2*1024*1024,42))
       const transfer = cancelledService.importFile(l1.id,src,await cat(l1.id,'其他'),m())
       await assert.rejects(cancelledService.switchLibrary(l2.id),/切换/)
       await assert.rejects(transfer,/取消/)
       assert.ok(await exists(src)); assert.equal(await exists(path.join(l1.root,'其他','取消.bin')),false); assert.equal((await search({ term:'取消.bin' })).total,0)
     })
-    await t.test('source cleanup failure retains committed target and recovers on retry',async () => {
-      const src = await source('待清理.zip'), canonical = await fs.realpath(src), original = fs.unlink
+    await t.test('source cleanup failure retains committed target and recovers on retry',
+      // 跨盘复制清理失败时保留两端，重试仅删除已核验的来源。
+      async () => {
+      // 模拟跨盘及源文件被占用。
+      const src = await source('待清理.zip'), canonical = await fs.realpath(src), original = fs.unlink, originalRename=fs.rename
+      // 跨盘复制才有提交后的来源清理。
+      fs.rename=async (from,to) => {
+        // 仅当前来源模拟跨盘，其余任务保留真实重命名。
+        if(from===canonical) throw Object.assign(new Error('跨盘'),{ code:'EXDEV' });
+        return originalRename(from,to);
+      };
       fs.unlink = async p => { if (p === canonical) throw new Error('源文件正被使用'); return original(p) }
       let a
       try { a = await service.importFile(l1.id,src,await cat(l1.id,'其他'),m()); assert.equal(a.state,'pending-cleanup'); assert.ok(await exists(src)); assert.ok(await exists(await service.pathForAsset(a.id))) }
-      finally { fs.unlink = original }
+      finally { fs.unlink = original; fs.rename=originalRename }
       await service.recover(); assert.equal(await exists(src),false); assert.equal((await service.asset(a.id)).state,'active')
     })
     await t.test('startup recovers planned, incomplete copy, ready and committed stages; unknown targets are preserved',async () => {
@@ -521,10 +544,19 @@ async t => {
       const existing=(await search({ term:'分页子文件' })).rows[0]; await service.edit(existing.id,{ ...m('正则超时公司'),description:'a'.repeat(40000)+'!' });
       await assert.rejects(search({ term:'^(a+)+$',regex:true,libraryId:existing.libraryId,company:'正则超时公司' }),/超时/); assert.equal((await storage.getStorageInfo()).ready,true); await service.edit(existing.id,m());
     });
-    await t.test('uncertain JSONL commit replies retain both files and recover without duplicate assets',async () => {
-      const sourcePath=await source('提交回包丢失.zip'),canonical=await fs.realpath(sourcePath),original=storage.request;
+    await t.test('uncertain JSONL commit replies retain both files and recover without duplicate assets',
+      // 模拟跨盘复制提交回包丢失，恢复时保留唯一资料记录。
+      async () => {
+      // 复制完成后让存储回包丢失，禁止贸然清理来源。
+      const sourcePath=await source('提交回包丢失.zip'),canonical=await fs.realpath(sourcePath),original=storage.request,originalRename=fs.rename;
+      // 当前来源模拟跨盘，继续验证复制事务的两端保留行为。
+      fs.rename=async (from,to) => {
+        // 跨盘复制需要保留来源直到提交结果得到确认。
+        if(from===canonical) throw Object.assign(new Error('跨盘'),{ code:'EXDEV' });
+        return originalRename(from,to);
+      };
       storage.request=async command => { const result=await original(command); if (command.operation==='commit' && command.task.source===canonical) throw new Error('模拟提交回包丢失'); return result; };
-      try { await assert.rejects(service.importFile(l1.id,sourcePath,await cat(l1.id,'其他'),m()),/回包丢失/); } finally { storage.request=original; }
+      try { await assert.rejects(service.importFile(l1.id,sourcePath,await cat(l1.id,'其他'),m()),/回包丢失/); } finally { storage.request=original; fs.rename=originalRename; }
       assert.ok(await exists(sourcePath)); const hit=await search({ term:'提交回包丢失.zip' }); assert.equal(hit.total,1); assert.equal(hit.rows[0].state,'pending-cleanup'); assert.ok(await exists(await service.pathForAsset(hit.rows[0].id))); await service.recover(); assert.equal(await exists(sourcePath),false); assert.equal((await search({ term:'提交回包丢失.zip' })).total,1);
     });
     await t.test('10,000 real files in one category: import conflict and direct lookup',async () => {
