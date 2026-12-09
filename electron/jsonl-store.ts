@@ -2,7 +2,7 @@ import { promises as fs, createReadStream, type Stats } from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { object } from './validation';
-export const recordTypes = ['library', 'category', 'asset', 'file', 'task', 'task-entry', 'legacy'] as const;
+export const recordTypes = ['library', 'category', 'asset', 'file', 'task', 'legacy'] as const;
 export type RecordType = typeof recordTypes[number];
 export interface RecordChange {
   type: RecordType;
@@ -35,9 +35,12 @@ function validCounters(value: unknown): value is Counters {
   return object(value) && Object.keys(initialCounters()).every(k => Number.isSafeInteger(value[k]) && Number(value[k]) >= 0);
 }
 
+// 校验支持的资料和任务记录类型，任务使用字符串 ID，其余记录使用数值 ID。
 function validateChange(value: unknown): asserts value is RecordChange {
+  // 拒绝未知记录类型和无效数据，避免损坏持久化状态。
   if (!object(value) || !recordTypes.includes(value.type as RecordType) || !(typeof value.id === 'string' && value.id.length > 0 || Number.isSafeInteger(value.id) && Number(value.id) > 0) || value.delete !== true && !object(value.data)) throw new Error('JSONL 记录格式错误');
-  if ((value.type === 'task' || value.type === 'task-entry') !== (typeof value.id === 'string')) throw new Error('JSONL 记录 ID 类型错误');
+  // 任务 ID 为字符串，资料与索引记录 ID 为正整数。
+  if ((value.type === 'task') !== (typeof value.id === 'string')) throw new Error('JSONL 记录 ID 类型错误');
 }
 
 function checksum(value: Omit<Transaction, 'checksum'>): string {
@@ -328,11 +331,14 @@ export class JsonlStore {
     });
   }
 
+  // 将当前资料、索引和任务记录写入快照，再原子替换旧快照。
   private async writeSnapshot(): Promise<void> {
+    // 使用独占临时文件，完整写入前不影响现有快照。
     const temporary = this.dataPath + '.' + randomUUID() + '.tmp';
     try {
       const handle = await fs.open(temporary, 'wx', 0o600);
       try {
+        // 快照头保存当前序号和 ID 计数器，便于恢复增量日志。
         const header: Header = {
           type: 'header',
           version: 1,
@@ -340,10 +346,11 @@ export class JsonlStore {
           counters: this.counters
         };
         let buffer = JSON.stringify(header) + '\n';
+        // 按类型逐条写入，缓冲区达到阈值时落盘以控制内存。
         for (const type of recordTypes) for (const [id, data] of this.records.get(type)!) {
           buffer += JSON.stringify({
             type,
-            id: type === 'task' || type === 'task-entry' ? id : Number(id),
+            id: type === 'task' ? id : Number(id),
             data
           }) + '\n';
           if (buffer.length >= 256 * 1024) {
@@ -351,14 +358,17 @@ export class JsonlStore {
             buffer = '';
           }
         }
+        // 写入剩余记录并同步文件，保证快照内容完整。
         if (buffer) await handle.writeFile(buffer, 'utf8');
         await handle.sync();
       } finally {
         await handle.close();
       }
+      // 关闭文件后原子替换快照，并同步目录变更。
       await fs.rename(temporary, this.dataPath);
       await syncDirectory(path.dirname(this.dataPath));
     } catch (e) {
+      // 写入失败只清理临时文件，保留旧快照和日志以便重启。
       await fs.unlink(temporary).catch(() => {});
       throw e;
     }

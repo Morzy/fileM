@@ -15,6 +15,9 @@ module.exports = [
       }
     },
     rules: {
+      // 控制语句统一使用大括号，交给 Prettier 将主体排到下一行；历史写法先警告并支持自动修复。
+      curly: ['warn', 'all'],
+
       // 普通函数声明前后必须有空行。
       'padding-line-between-statements': [
         'error',

@@ -35,7 +35,7 @@ export interface ImportOptions {
   skipImageIndex?: boolean;
 }
 export interface Asset extends Metadata {
-  // reference 表示原地索引文件夹；历史记录未设置时沿用资料库内归档路径。
+  // reference 表示文件夹原地索引；普通文件使用资料库归档路径。
   storageMode?: 'managed' | 'reference';
   skipImageIndex?: boolean;
   kind: AssetKind;
@@ -119,18 +119,15 @@ export interface DirectoryScanProgress {
 }
 export type TaskStage = 'planned' | 'target-created' | 'ready' | 'committed' | 'pending-cleanup' | 'done' | 'failed' | 'cancelled' | 'needs-review';
 export interface FileTask {
-  // 新文件任务优先直接重命名，跨文件系统时退回复制；未设置表示历史搬运任务。
+  // 新文件任务优先直接重命名，跨文件系统时退回复制；未设置的普通文件任务沿用摘要校验。
   transferMode?: 'rename' | 'copy';
   // 独占占位文件用于保护目标名称和回退来源，避免覆盖已有文件。
   reservationIdentity?: Identity;
   rollbackIdentity?: Identity;
   // 扫描结束前总量未知，展示已发现的文件数、子目录数和累计容量。
   scanProgress?: DirectoryScanProgress;
+  // 原地扫描结果仅供最终提交内部索引使用，不保存搬运清单。
   entries?: DirectoryEntry[];
-  progress?: {
-    completed: number;
-    total: number;
-  };
   id: string;
   kind: 'import' | 'rename' | 'move' | 'delete';
   libraryId: number;
@@ -149,8 +146,6 @@ export interface DirectoryEntry {
   relativePath: string;
   kind: AssetKind;
   sourceIdentity: Identity;
-  targetIdentity?: Identity;
-  digest?: string;
 }
 export interface StorageInfo {
   ready: boolean;
@@ -224,10 +219,6 @@ export type StorageCommand = {
 } | {
   operation: 'taskBegin';
   task: FileTask;
-} | {
-  operation: 'taskEntrySave';
-  taskId: string;
-  entry: DirectoryEntry;
 } | {
   operation: 'taskDetail';
   id: string;

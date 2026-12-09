@@ -8,10 +8,6 @@ import type { Asset, AssetInput, Category, DirectoryEntry, FileTask, IndexedFile
 type StoredAsset = AssetInput & {
   id: number;
 };
-type TaskEntry = {
-  taskId: string;
-  entry: DirectoryEntry;
-};
 type Fields = {
   fields: string[];
   text: string;
@@ -20,7 +16,6 @@ const terminal = new Set(['done', 'cancelled', 'failed']);
 const stages = new Set(['planned', 'target-created', 'ready', 'committed', 'pending-cleanup', 'done', 'failed', 'cancelled', 'needs-review']);
 const normalized = (p: string) => process.platform === 'win32' ? p.toLowerCase() : p;
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-const entryId = (taskId: string, relativePath: string) => JSON.stringify([taskId, relativePath]);
 
 function relativeFile(p: string): void {
   if (typeof p !== 'string' || path.isAbsolute(p) || p.split('/').some(s => !s || s === '.' || s === '..' || s.includes('\0'))) throw new Error('无效的内部文件路径');
@@ -36,7 +31,6 @@ export class StorageEngine {
   private assetFields = new Map<number, Fields>();
   private fileFields = new Map<number, Fields>();
   private filesByAsset = new Map<number, Map<string, IndexedFile>>();
-  private entriesByTask = new Map<string, Map<string, DirectoryEntry>>();
   private assetPaths = new Map<string, number>();
   private order: number[] | null = null;
 
@@ -68,7 +62,8 @@ export class StorageEngine {
     positiveId(a.libraryId);
     positiveId(a.categoryId);
     metadata(a);
-    // 历史记录没有存储模式时默认视为归档资料。
+    // 普通文件使用归档路径，文件夹只能使用原地索引路径。
+    if (a.kind === 'directory' && a.storageMode !== 'reference') throw new Error('文件夹仅支持原地索引');
     if (a.storageMode !== undefined && !['managed', 'reference'].includes(a.storageMode)) throw new Error('资料存储模式无效');
     if (a.storageMode === 'reference' && (a.kind !== 'directory' || typeof a.sourcePath !== 'string' || !path.isAbsolute(a.sourcePath) || a.sourcePath.includes('\0'))) throw new Error('原地索引必须使用文件夹绝对路径');
     if (a.skipImageIndex !== undefined && typeof a.skipImageIndex !== 'boolean') throw new Error('图片索引选项无效');
@@ -81,16 +76,23 @@ export class StorageEngine {
     if (!Number.isFinite(Date.parse(a.importedAt)) || !Number.isFinite(Date.parse(a.modifiedAt))) throw new Error('资产时间无效');
   }
 
+  // 校验普通文件任务及原地索引任务，拒绝任何文件夹搬运任务。
   private checkTask(task: FileTask): void {
+    // 检查任务格式和所属资料库，确保后续记录提交有效。
     if (typeof task.id !== 'string' || !['import', 'rename', 'move', 'delete'].includes(task.kind) || !stages.has(task.stage) || !object(task.asset) || typeof task.source !== 'string' || typeof task.target !== 'string') throw new Error('文件任务格式错误');
+    // 文件夹任务只更新索引记录，实际源路径与目标路径必须相同。
+    if (task.asset.kind === 'directory' && (task.asset.storageMode !== 'reference' || task.source !== task.target)) throw new Error('文件夹仅支持原地索引，不能搬运');
     positiveId(task.libraryId);
     if (!this.store.get<Library>('library', task.libraryId)) throw new Error('文件任务所属资料库不存在');
   }
 
+  // 验证资料、内部索引与任务的关联，不再读取文件夹搬运清单。
   private validateState(): void {
+    // 数值记录必须与 ID 计数器对应，避免载入损坏记录。
     for (const type of ['library', 'category', 'asset', 'file', 'legacy'] as const) for (const [id, value] of this.store.records.get(type)!) {
       if (!object(value) || value.id !== Number(id) || Number(id) > this.store.counters[type]) throw new Error(type + ' 记录 ID 与计数器不一致');
     }
+    // 核验资料库和分类，拒绝重复路径和失效关联。
     const roots = new Set<string>();
     for (const l of this.rows<Library>('library')) {
       if (typeof l.root !== 'string' || !path.isAbsolute(l.root) || typeof l.name !== 'string' || roots.has(normalized(l.root))) throw new Error('资料库记录无效或重复');
@@ -103,6 +105,7 @@ export class StorageEngine {
       if (!this.store.get('library', c.libraryId) || categoryKeys.has(key)) throw new Error('分类记录无效或重复');
       categoryKeys.add(key);
     }
+    // 活跃资料项的逻辑路径必须唯一。
     const paths = new Set<string>();
     for (const a of this.rows<StoredAsset>('asset')) {
       this.checkAsset(a);
@@ -112,6 +115,7 @@ export class StorageEngine {
         paths.add(key);
       }
     }
+    // 内部文件必须属于有效的文件夹索引，名称和路径保持一致。
     const children = new Set<string>();
     for (const f of this.rows<IndexedFile>('file')) {
       relativeFile(f.relativePath);
@@ -120,15 +124,11 @@ export class StorageEngine {
       if (!a || a.kind !== 'directory' || children.has(key) || f.fileName !== f.relativePath.split('/').at(-1) || !Number.isSafeInteger(f.size) || f.size < 0 || !Number.isFinite(Date.parse(f.modifiedAt))) throw new Error('内部文件索引无效');
       children.add(key);
     }
+    // 未完成任务只能属于普通文件移动或原地索引流程。
     for (const [id, value] of this.store.records.get('task')!) {
       const task = value as FileTask;
       if (task.id !== id) throw new Error('任务 ID 不一致');
       this.checkTask(task);
-    }
-    for (const [id, value] of this.store.records.get('task-entry')!) {
-      const item = value as TaskEntry;
-      if (!item.entry || !this.store.get('task', item.taskId) || entryId(item.taskId, item.entry.relativePath) !== id) throw new Error('操作清单所属任务无效');
-      validEntry(item.entry);
     }
   }
 
@@ -158,31 +158,31 @@ export class StorageEngine {
     return this.fields([f.fileName, f.relativePath, path.join(root, ...f.relativePath.split('/'))]);
   }
 
+  // 从已验证记录重建搜索字段、资料路径和文件夹内部索引。
   private rebuild(): void {
+    // 清除旧缓存，避免重载后保留已经移除的索引。
     this.assetFields.clear();
     this.fileFields.clear();
     this.filesByAsset.clear();
-    this.entriesByTask.clear();
     this.assetPaths.clear();
     this.order = null;
+    // 重建资料的搜索文本和可用路径。
     for (const a of this.rows<StoredAsset>('asset')) {
       this.assetFields.set(a.id, this.parentFields(a));
       if (a.state !== 'deleted') this.assetPaths.set(this.assetPath(a.libraryId, a.relativePath), a.id);
     }
+    // 按资料 ID 组织内部文件，供搜索与分页共用。
     for (const f of this.rows<IndexedFile>('file')) {
       this.fileFields.set(f.id, this.childFields(f));
       const files = this.filesByAsset.get(f.assetId) || new Map();
       files.set(f.relativePath, f);
       this.filesByAsset.set(f.assetId, files);
     }
-    for (const item of this.rows<TaskEntry>('task-entry')) {
-      const entries = this.entriesByTask.get(item.taskId) || new Map();
-      entries.set(item.entry.relativePath, item.entry);
-      this.entriesByTask.set(item.taskId, entries);
-    }
   }
 
+  // 原子持久化资料和内部索引，并更新相应搜索缓存。
   private async persist(changes: RecordChange[], counters: Counters = this.store.counters): Promise<void> {
+    // 保存变更前的索引键，用于提交后移除失效缓存。
     const oldAssets = new Map<number, StoredAsset>(),
       oldFiles = new Map<number, IndexedFile>();
     for (const c of changes) {
@@ -195,12 +195,14 @@ export class StorageEngine {
         if (f) oldFiles.set(f.id, f);
       }
     }
+    // 持久化成功后才改变缓存，提交失败时保留旧搜索结果。
     await this.store.commit(changes, counters);
     for (const a of oldAssets.values()) if (a.state !== 'deleted') this.assetPaths.delete(this.assetPath(a.libraryId, a.relativePath));
     for (const f of oldFiles.values()) {
       this.fileFields.delete(f.id);
       this.filesByAsset.get(f.assetId)?.delete(f.relativePath);
     }
+    // 根据提交后的资料和文件记录重新生成缓存。
     for (const c of changes) {
       if (c.type === 'asset') {
         this.order = null;
@@ -217,12 +219,6 @@ export class StorageEngine {
         const files = this.filesByAsset.get(f.assetId) || new Map();
         files.set(f.relativePath, f);
         this.filesByAsset.set(f.assetId, files);
-      }
-      if (c.type === 'task-entry' && !c.delete) {
-        const item = c.data as TaskEntry,
-          entries = this.entriesByTask.get(item.taskId) || new Map();
-        entries.set(item.entry.relativePath, item.entry);
-        this.entriesByTask.set(item.taskId, entries);
       }
     }
   }
@@ -569,36 +565,8 @@ export class StorageEngine {
       case 'taskBegin':
         {
           if (this.store.get('task', r.task.id)) throw new Error('任务 ID 已存在');
-          const changes = [this.taskChange(r.task)],
-            seen = new Set<string>();
-          for (const entry of r.task.entries || []) {
-            validEntry(entry);
-            if (seen.has(entry.relativePath)) throw new Error('操作清单路径重复');
-            seen.add(entry.relativePath);
-            changes.push({
-              type: 'task-entry',
-              id: entryId(r.task.id, entry.relativePath),
-              data: {
-                taskId: r.task.id,
-                entry
-              }
-            });
-          }
-          await this.persist(changes);
-          return;
-        }
-      case 'taskEntrySave':
-        {
-          if (!this.store.get('task', r.taskId)) throw new Error('操作清单所属任务不存在');
-          validEntry(r.entry);
-          await this.persist([{
-            type: 'task-entry',
-            id: entryId(r.taskId, r.entry.relativePath),
-            data: {
-              taskId: r.taskId,
-              entry: r.entry
-            }
-          }]);
+          // 原地扫描清单仅随最终提交写入索引，不再持久化搬运条目。
+          await this.persist([this.taskChange(r.task)]);
           return;
         }
       case 'taskDetail':
@@ -610,10 +578,7 @@ export class StorageEngine {
             asset: {
               ...t.asset,
               kind: t.asset.kind || 'file'
-            },
-            ...(t.asset.kind === 'directory' && t.kind !== 'delete' ? {
-              entries: Array.from(this.entriesByTask.get(t.id)?.values() || [])
-            } : {})
+            }
           };
         }
       case 'tasks':
@@ -645,7 +610,7 @@ export class StorageEngine {
             stage: a.storageMode === 'reference' ? 'done' : 'committed'
           })];
           // 原地导入直接提交扫描清单；改名和换分类保留原内部索引及其 ID。
-          if (a.kind === 'directory' && task.kind !== 'delete' && (a.storageMode !== 'reference' || task.kind === 'import')) changes.push(...this.fileChanges(a, a.storageMode === 'reference' ? task.entries || [] : Array.from(this.entriesByTask.get(task.id)?.values() || []), counters));
+          if (a.kind === 'directory' && task.kind === 'import') changes.push(...this.fileChanges(a, task.entries || [], counters));
           // 资料、内部文件和任务完成状态在同一个事务中提交。
           await this.persist(changes, counters);
           return this.asset(id);

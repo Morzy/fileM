@@ -168,14 +168,14 @@ async t => {
       try { await assert.rejects(service.importFile(l1.id,lost,await cat(l1.id,'其他'),m()),/回包丢失/); } finally { storage.request=original; }
       assert.equal(await exists(lost),false); await fs.writeFile(lost,'new source'); await service.recover(); const hit=await search({ term:'同盘回包丢失.txt' }); assert.equal(hit.total,1); assert.equal(hit.rows[0].state,'active'); assert.equal(await fs.readFile(lost,'utf8'),'new source'); assert.equal(await fs.readFile(await service.pathForAsset(hit.rows[0].id),'utf8'),'committed');
     });
-    await t.test('Windows copies and historical directory hard links use writable sync handles',
-      // 模拟 Windows 拒绝只读句柄同步，验证文件与历史目录搬运均可正常完成。
+    await t.test('Windows file copies use writable sync handles',
+      // 模拟 Windows 拒绝只读句柄同步，验证跨盘文件复制正常完成。
       async () => {
       // 保留真实文件操作，仅模拟 Windows FlushFileBuffers 的句柄权限限制。
       const originalOpen=fs.open,originalRename=fs.rename,platform=Object.getOwnPropertyDescriptor(process,'platform'); let synced=0,failSync=false;
       // 在任意测试主机上选择 Windows 分支，模拟真实系统的同步权限要求。
       Object.defineProperty(process,'platform',{ ...platform,value:'win32' });
-      // 文件导入模拟跨盘以验证复制同步，目录搬运仍验证历史硬链接同步。
+      // 文件导入模拟跨盘以验证复制时的同步权限。
       fs.rename=async (from,to) => {
         // 仅让本测试的文件任务返回跨文件系统错误。
         if(path.basename(from).startsWith('Windows同步') || path.basename(from)==='真实同步失败.txt') throw Object.assign(new Error('跨盘'),{ code:'EXDEV' });
@@ -202,29 +202,7 @@ async t => {
         const src=await source('Windows同步权限.txt','sync contents'),categoryId=await cat(l1.id,'其他');
         const a=await service.importFile(l1.id,src,categoryId,m()); assert.equal(await exists(src),false); assert.equal(await fs.readFile(await service.pathForAsset(a.id),'utf8'),'sync contents');
         await service.relocate(a.id,categoryId,'Windows同步改名.txt'); assert.equal(await fs.readFile(await service.pathForAsset(a.id),'utf8'),'sync contents');
-        // 历史目录搬运使用相同的硬链接同步路径，仍需保持兼容。
-        const { scanDirectoryAsset,DirectoryTransfer }=require(path.join(runtime,'directory-transfer.js'));
-        const root=path.join(directory,'历史同步源'); await fs.mkdir(root); await fs.writeFile(path.join(root,'内部文件.txt'),'folder sync');
-        const canonical=await fs.realpath(root),sourceIdentity=idOf(await fs.stat(canonical));
-        const name='历史同步目标',task={ id:randomUUID(),kind:'import',libraryId:l1.id,source:canonical,target:path.join(l1.root,'其他',name),sourceIdentity,entries:await scanDirectoryAsset(canonical),stage:'planned',createdAt:new Date().toISOString(),asset:{ ...m(),kind:'directory',libraryId:l1.id,categoryId,relativePath:'其他/'+name,fileName:name,originalName:name,sourcePath:canonical,size:11,importedAt:new Date().toISOString(),modifiedAt:new Date(sourceIdentity.mtimeMs).toISOString(),state:'active' } };
-        await storage.request({ operation:'taskBegin',task });
-        const transfer=new DirectoryTransfer(
-          // 持久化目录任务状态，模拟真实搬运的恢复机制。
-          async (saved,stage) => {
-            // 同步当前阶段后交给存储层保存。
-            if(stage) saved.stage=stage;
-            await storage.request({ operation:'taskSave',task:saved });
-          },
-          // 此测试不触发用户取消。
-          () => {
-            // 允许目录搬运继续完成。
-          },digest,
-          // 目录同步不属于本次文件句柄权限测试。
-          async () => {
-            // 只验证普通文件的 fsync 权限限制。
-          });
-        await transfer.create(task); assert.equal(await fs.readFile(path.join(task.target,'内部文件.txt'),'utf8'),'folder sync'); assert.ok(synced>=3);
-        await storage.request({ operation:'taskSave',task:{ ...task,stage:'cancelled' } });
+        assert.ok(synced>=2);
         // 真正的同步错误必须中止导入并保留来源，不能为了兼容性吞掉异常。
         failSync=true; const failed=await source('真实同步失败.txt','keep source');
         await assert.rejects(service.importFile(l1.id,failed,categoryId,m()),/模拟可写句柄同步失败/); assert.ok(await exists(failed)); assert.equal(await exists(path.join(l1.root,'其他','真实同步失败.txt')),false); assert.equal((await search({ term:'真实同步失败' })).total,0);
@@ -355,6 +333,21 @@ async t => {
       await fs.writeFile(path.join(root,'附件','产品说明.txt'),'产品内容');
       return await fs.realpath(root);
     }
+    await t.test('folder tasks only permit in-place indexing and reject all transfer paths',
+      // 验证存储层拒绝任何文件夹搬运任务，原地索引仍可改名分类和移除。
+      async () => {
+      // 创建只在原地使用的目录，并准备不合法的目录搬运任务。
+      const root=await folder('只允许原地索引'),categoryId=await cat(l1.id,'其他'),a=await service.importFile(l1.id,root,categoryId,m('禁止文件夹搬运'));
+      const task={ id:randomUUID(),kind:'import',libraryId:l1.id,source:root,target:path.join(l1.root,'其他','非法搬运目标'),sourceIdentity:idOf(await fs.stat(root)),stage:'planned',createdAt:new Date().toISOString(),asset:{ ...a,storageMode:'managed' } };
+      await assert.rejects(storage.request({ operation:'taskBegin',task }),/文件夹仅支持原地索引/);
+      await assert.rejects(storage.request({ operation:'commit',task }),/文件夹仅支持原地索引/);
+      // 即使标记为原地索引，只要源和目标不同也不能创建搬运任务。
+      await assert.rejects(storage.request({ operation:'taskBegin',task:{ ...task,asset:{ ...task.asset,storageMode:'reference' } } }),/不能搬运/);
+      assert.ok(await exists(path.join(root,'附件','产品说明.txt'))); assert.equal(await exists(task.target),false);
+      // 正常原地索引继续支持显示名称、逻辑分类与移除，均不改变文件位置。
+      const renamed=await service.relocate(a.id,await cat(l1.id,'文档'),'原地显示名称'); assert.equal(renamed.storageMode,'reference'); assert.equal(await service.pathForAsset(a.id),root);
+      await service.refreshFolderIndex(a.id); await service.delete(a.id); assert.ok(await exists(path.join(root,'附件','产品说明.txt')));
+    });
     await t.test('directory references preserve sources and group internal file matches',
       // 验证原地索引的搜索、打开、改分类及移除均不改动原目录。
       async () => {
@@ -531,19 +524,6 @@ async t => {
       await fs.rename(away,src); assert.equal(await service.pathForAsset(a.id),src); assert.equal((await service.asset(a.id)).state,'active');
       await fs.rename(src,away); await service.delete(a.id); assert.equal((await service.asset(a.id)).state,'deleted'); assert.ok(await exists(path.join(away,'附件','产品说明.txt')));
     });
-    await t.test('restart recovers folder manifests and commits their internal indexes',async () => {
-      const { scanDirectoryAsset,DirectoryTransfer } = require(path.join(runtime,'directory-transfer.js'));
-      async function taskFor(name) {
-        const src=await folder('恢复源-'+name), sourceIdentity=idOf(await fs.stat(src)), entries=await scanDirectoryAsset(src);
-        return { id:randomUUID(),kind:'import',libraryId:l1.id,source:src,target:path.join(l1.root,'文档',name),sourceIdentity,entries,stage:'planned',createdAt:new Date().toISOString(),asset:{ ...m(),kind:'directory',libraryId:l1.id,categoryId:await cat(l1.id,'文档'),relativePath:'文档/'+name,fileName:name,originalName:name,sourcePath:src,size:entries.filter(e => e.kind==='file').reduce((n,e) => n+e.sourceIdentity.size,0),importedAt:new Date().toISOString(),modifiedAt:new Date().toISOString(),state:'active' } };
-      }
-      const partial=await taskFor('恢复部分目录'); await storage.request({ operation:'taskBegin',task:partial }); await fs.mkdir(partial.target); partial.targetIdentity=idOf(await fs.stat(partial.target)); partial.stage='target-created'; await storage.request({ operation:'taskSave',task:partial }); const entry=partial.entries.find(e => e.kind==='file' && !e.relativePath.includes('/')); await fs.writeFile(path.join(partial.target,entry.relativePath),'未完成'); entry.targetIdentity=idOf(await fs.stat(path.join(partial.target,entry.relativePath))); await storage.request({ operation:'taskEntrySave',taskId:partial.id,entry });
-      const ready=await taskFor('恢复就绪目录'); await storage.request({ operation:'taskBegin',task:ready }); const transfer=new DirectoryTransfer(async (task,stage) => { if(stage)task.stage=stage; await storage.request({ operation:'taskSave',task }); },() => {},digest,async () => {}); await transfer.create(ready);
-      const committed=await taskFor('恢复已提交目录'); await storage.request({ operation:'taskBegin',task:committed }); await transfer.create(committed); await storage.request({ operation:'commit',task:committed }); await fs.unlink(path.join(committed.source,'只在内部的文件.pdf'));
-      await storage.close(); await storage.initialize(dataPath); await service.recover();
-      for (const task of [partial,ready,committed]) { assert.equal(await exists(task.source),false); assert.equal(await fs.readFile(path.join(task.target,'附件','产品说明.txt'),'utf8'),'产品内容'); assert.equal((await search({ term:task.asset.fileName })).total,1); }
-      const childHits=await search({ term:'只在内部的文件' }); assert.ok(childHits.rows.some(a => a.fileName==='恢复就绪目录')); assert.ok(childHits.rows.every(a => a.kind==='directory'));
-    });
     await t.test('directory links are checked after confirmation and managed descendants are rejected early',
       // 确认前不扫描目录内容，确认后仍拒绝内部符号链接。
       async () => {
@@ -579,7 +559,7 @@ async t => {
       await fs.unlink(path.join(root,'新加唯一文件.txt')); await assert.rejects(service.pathForIndexedFile(added.matchedFiles[0].id),/移动或删除/); await service.refreshFolderIndex(a.id); assert.equal((await search({ term:'新加唯一文件' })).total,0);
     });
     await t.test('a failing content-index transaction retains existing rows and search matches',async () => {
-      const a=(await search({ term:'原生改名' })).rows[0],root=await service.pathForAsset(a.id),{ scanDirectoryAsset }=require(path.join(runtime,'directory-transfer.js')),entries=(await scanDirectoryAsset(root)).filter(e => e.kind==='file');
+      const a=(await search({ term:'原生改名' })).rows[0],root=await service.pathForAsset(a.id),{ scanDirectoryAsset }=require(path.join(runtime,'directory-scan.js')),entries=(await scanDirectoryAsset(root)).filter(e => e.kind==='file');
       const before=await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 }); const broken=entries.map((e,i) => i===0 ? { ...e,relativePath:'事务新词.txt' } : { ...e,sourceIdentity:{ ...e.sourceIdentity,mtimeMs:NaN } });
       await assert.rejects(storage.request({ operation:'indexDirectory',assetId:a.id,entries:broken,modifiedAt:new Date().toISOString() }),/Invalid time/);
       assert.deepEqual(await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 }),before); assert.equal((await search({ term:'事务新词' })).total,0); assert.equal((await search({ term:'原生改名' })).rows[0].id,a.id);
@@ -604,7 +584,7 @@ async t => {
       let actual=await service.pathForAsset(a.id); for (const [relative,text] of Object.entries(contents)) assert.equal(await fs.readFile(path.join(actual,...relative.split('/')),'utf8'),text);
       const files=await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 }); assert.deepEqual(files.rows.map(f => f.fileName).sort(),['影片.mp4','相册说明.pdf'].sort());
       assert.equal((await search({ term:'IMG_SKIP_' })).total,0); assert.equal((await search({ term:'IMG_SKIP_',regex:true })).total,0); assert.equal((await search({ company:'相册索引公司' })).rows[0].id,a.id);
-      const task=await storage.request({ operation:'taskDetail',id:taskId }); assert.equal(task.asset.skipImageIndex,true); assert.equal(task.stage,'done'); assert.equal(task.asset.storageMode,'reference'); assert.equal(task.entries.length,0);
+      const task=await storage.request({ operation:'taskDetail',id:taskId }); assert.equal(task.asset.skipImageIndex,true); assert.equal(task.stage,'done'); assert.equal(task.asset.storageMode,'reference'); assert.equal(task.entries,undefined);
       await service.edit(a.id,m('相册索引公司')); assert.equal((await service.asset(a.id)).skipImageIndex,true);
       const moved=await service.relocate(a.id,await cat(l1.id,'游戏'),'跳图相册移动后'); assert.equal(moved.skipImageIndex,true); actual=await service.pathForAsset(a.id); assert.equal(await fs.readFile(path.join(actual,'照片','IMG_SKIP_0830.JPG'),'utf8'),'jpeg bytes');
       await storage.close(); await storage.initialize(dataPath); assert.equal((await service.asset(a.id)).skipImageIndex,true);
@@ -618,14 +598,6 @@ async t => {
       const sourcePath=await source('STANDALONE_IMAGE_0830.jpg','image'); await assert.rejects(service.importFile(l2.id,sourcePath,await cat(l2.id,'其他'),m(),randomUUID(),{ skipImageIndex:true }),/仅适用于文件夹/); assert.ok(await exists(sourcePath));
       await assert.rejects(service.importFile(l2.id,sourcePath,await cat(l2.id,'其他'),m(),randomUUID(),{ skipImageIndex:'yes' }),/布尔/); assert.ok(await exists(sourcePath));
       const single=await service.importFile(l2.id,sourcePath,await cat(l2.id,'其他'),m()); assert.equal((await search({ term:'STANDALONE_IMAGE_0830' })).rows[0].id,single.id);
-    });
-    await t.test('ready folder recovery honors the saved image-index choice while preserving all image bytes',async () => {
-      const { scanDirectoryAsset,DirectoryTransfer }=require(path.join(runtime,'directory-transfer.js'));
-      const sourcePath=await folder('恢复跳图源'); await fs.writeFile(path.join(sourcePath,'附件','RECOVERY_IMAGE_0830.tiff'),'recovery image'); const sourceIdentity=idOf(await fs.stat(sourcePath)),entries=await scanDirectoryAsset(sourcePath);
-      const task={ id:randomUUID(),kind:'import',libraryId:l1.id,source:sourcePath,target:path.join(l1.root,'文档','恢复跳图相册'),sourceIdentity,entries,stage:'planned',createdAt:new Date().toISOString(),asset:{ ...m(),kind:'directory',skipImageIndex:true,libraryId:l1.id,categoryId:await cat(l1.id,'文档'),relativePath:'文档/恢复跳图相册',fileName:'恢复跳图相册',originalName:'恢复跳图源',sourcePath,size:entries.filter(e => e.kind==='file').reduce((n,e) => n+e.sourceIdentity.size,0),importedAt:new Date().toISOString(),modifiedAt:new Date().toISOString(),state:'active' } };
-      await storage.request({ operation:'taskBegin',task }); const transfer=new DirectoryTransfer(async (task,stage) => { if (stage) task.stage=stage; await storage.request({ operation:'taskSave',task }); },() => {},digest,async () => {}); await transfer.create(task);
-      await storage.close(); await storage.initialize(dataPath); await service.recover(task.id); assert.equal(await exists(sourcePath),false);
-      const a=(await search({ term:'恢复跳图相册' })).rows[0]; assert.equal(a.skipImageIndex,true); assert.equal(await fs.readFile(path.join(await service.pathForAsset(a.id),'附件','RECOVERY_IMAGE_0830.tiff'),'utf8'),'recovery image'); assert.equal((await search({ term:'RECOVERY_IMAGE_0830' })).total,0); assert.equal((await storage.request({ operation:'indexedFiles',assetId:a.id,term:'',limit:50,offset:0 })).total,2);
     });
     await t.test('10,000 nested index entries stay grouped and leave the calling thread responsive',async () => {
       const root=path.join(directory,'内部索引性能目录'); await fs.mkdir(root); const a=await service.importFile(l1.id,root,await cat(l1.id,'文档'),m());

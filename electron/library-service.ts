@@ -4,7 +4,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import * as dataStore from './storage';
 import { filename, metadata, positiveId, object } from './validation';
 import { type Asset, type AssetInput, type Category, type FileTask, type Identity, type Library, type Metadata, type PreparedImport, type AppSnapshot, type IndexedFile, type ImportOptions } from './storage-types';
-import { DirectoryTransfer, scanDirectoryAsset } from './directory-transfer';
+import { scanDirectoryAsset } from './directory-scan';
 const ignored = new Set(['.DS_Store', 'desktop.ini', 'Thumbs.db']);
 const terminal = new Set(['done', 'failed', 'cancelled']);
 
@@ -66,7 +66,6 @@ export class LibraryService {
   private activeId: string | null = null;
   private cancelled = false;
   private running: Promise<unknown> | null = null;
-  private directoryTransfer = new DirectoryTransfer((task, stage) => this.save(task, stage), () => this.checkCancelled(), p => this.digest(p), syncDirectory);
 
   constructor(private trash: (p: string) => Promise<void>, private notify: (task: FileTask) => void = () => {}) {}
 
@@ -472,11 +471,17 @@ export class LibraryService {
         // 准备来源，并直接返回已有记录，防止移动已索引文件夹内的文件。
         this.activeId = taskId;
         const p = (await this.prepare(libraryId, [source]))[0];
-        if (p.existing) return p.existing;
-        if (p.kind !== 'directory' && options.skipImageIndex) throw new Error('跳过图片索引仅适用于文件夹导入');
+        if (p.existing) {
+          return p.existing;
+        }
+        if (p.kind !== 'directory' && options.skipImageIndex) {
+          throw new Error('跳过图片索引仅适用于文件夹导入');
+        }
         // 文件夹走独立索引事务，整个流程不创建副本或清理源目录。
-        if (p.kind === 'directory') return this.referenceTask('import', libraryId, p.source, categoryId, p.fileName, metadata(value), taskId, undefined, options);
-        return this.transfer('import', libraryId, p.source, categoryId, p.fileName, metadata(value), undefined, taskId, options);
+        if (p.kind === 'directory') {
+          return this.referenceTask('import', libraryId, p.source, categoryId, p.fileName, metadata(value), taskId, undefined, options);
+        }
+        return this.transfer('import', libraryId, p.source, categoryId, p.fileName, metadata(value), undefined, taskId);
       });
   }
 
@@ -489,9 +494,16 @@ export class LibraryService {
         // 校验新名称并省略没有变化的请求。
         const a = await this.asset(id);
         newName = filename(newName);
-        if (categoryId === a.categoryId && newName === a.fileName) return a;
+        if (categoryId === a.categoryId && newName === a.fileName) {
+          return a;
+        }
         // 原地索引即使源盘离线也允许修改显示名称与分类。
-        if (a.storageMode === 'reference') return this.referenceTask(categoryId === a.categoryId ? 'rename' : 'move', a.libraryId, a.sourcePath, categoryId, newName, metadata(a), taskId, a);
+        if (a.kind === 'directory' && a.storageMode !== 'reference') {
+          throw new Error('文件夹仅支持原地索引');
+        }
+        if (a.storageMode === 'reference') {
+          return this.referenceTask(categoryId === a.categoryId ? 'rename' : 'move', a.libraryId, a.sourcePath, categoryId, newName, metadata(a), taskId, a);
+        }
         const source = await this.pathForAsset(id);
         return this.transfer(categoryId === a.categoryId ? 'rename' : 'move', a.libraryId, source, categoryId, newName, metadata(a), a, taskId);
       });
@@ -572,7 +584,9 @@ export class LibraryService {
     return a;
   }
 
-  private async transfer(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, previous?: Asset, taskId = randomUUID(), options: ImportOptions = {}): Promise<Asset> {
+  // 为普通文件创建可恢复的移动任务，拒绝目录来源。
+  private async transfer(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, previous?: Asset, taskId = randomUUID()): Promise<Asset> {
+    // 校验任务标识与分类，避免重复任务或跨资料库写入。
     if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error('无效的任务 ID');
     if ((await dataStore.request<FileTask[]>({
       operation: 'tasks'
@@ -587,26 +601,25 @@ export class LibraryService {
     const sourceIdentity = await stat(source);
     if (!sourceIdentity) throw new Error('源文件不存在');
     const target = await this.checkedPath(libraryId, c.name + '/' + name);
-    const assetKind = (await fs.lstat(source)).isDirectory() ? 'directory' : 'file';
-    const entries = assetKind === 'directory' ? await scanDirectoryAsset(source, () => this.checkCancelled()) : undefined;
+    // 文件夹导入已在上层转为原地索引，此处只接受普通文件。
+    if (!(await fs.lstat(source)).isFile()) throw new Error('文件夹仅支持原地索引，不能移动');
+    // 准备普通文件的目标记录，不为文件夹创建目标路径或复制清单。
     const asset: AssetInput = {
       ...m,
-      kind: assetKind,
-      skipImageIndex: assetKind === 'directory' ? previous?.skipImageIndex ?? options.skipImageIndex ?? false : undefined,
+      kind: 'file',
       libraryId,
       categoryId,
       relativePath: c.name + '/' + name,
       fileName: name,
       originalName: previous?.originalName || name,
       sourcePath: previous?.sourcePath || source,
-      size: entries ? entries.filter(e => e.kind === 'file').reduce((sum, e) => sum + e.sourceIdentity.size, 0) : sourceIdentity.size,
+      size: sourceIdentity.size,
       importedAt: previous?.importedAt || new Date().toISOString(),
       modifiedAt: new Date(sourceIdentity.mtimeMs).toISOString(),
       state: 'active'
     };
     const task: FileTask = {
       id: taskId,
-      entries,
       kind,
       libraryId,
       assetId: previous?.id,
@@ -617,6 +630,7 @@ export class LibraryService {
       asset,
       createdAt: new Date().toISOString()
     };
+    // 先持久化任务计划，再开始移动，确保中断后能恢复源与目标状态。
     await dataStore.request({
       operation: 'taskBegin',
       task
@@ -625,44 +639,20 @@ export class LibraryService {
       ...task,
       entries: undefined
     });
+    // 目标就绪后才提交资料记录，发生错误则回退移动或清理副本。
     try {
       await this.createTarget(task);
       return await this.finish(task);
     } catch (error) {
+      // 按持久化提交状态处理失败，避免误删唯一的数据文件。
       return this.failed(task, error as Error);
     }
   }
 
-  private async createDirectoryTarget(task: FileTask): Promise<void> {
-    const original = task.asset.fileName,
-      category = task.asset.relativePath.split('/')[0];
-    for (let suffix = 0; suffix < 100000; suffix++) {
-      this.checkCancelled();
-      const name = suffix ? filename(original + ' (' + suffix + ')') : original;
-      task.asset.fileName = name;
-      task.asset.relativePath = category + '/' + name;
-      task.target = await this.checkedPath(task.libraryId, task.asset.relativePath);
-      if (task.target === task.source || (await dataStore.request({
-        operation: 'assetByPath',
-        libraryId: task.libraryId,
-        relativePath: task.asset.relativePath
-      }))) continue;
-      await this.save(task, 'planned');
-      try {
-        await this.directoryTransfer.create(task);
-        return;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'EEXIST' && !task.targetIdentity) continue;
-        throw e;
-      }
-    }
-    throw new Error('同名文件夹过多，无法分配目标名称');
-  }
-
-  // 创建文件目标时优先直接重命名，仅跨文件系统才复制并校验；目录沿用专用搬运流程。
+  // 仅为普通文件创建移动目标，同盘直接重命名，跨盘复制并校验。
   private async createTarget(task: FileTask): Promise<void> {
-    // 按资料类型分流，并验证源文件仍与任务计划一致。
-    if (task.asset.kind === 'directory') return this.createDirectoryTarget(task);
+    // 文件夹只能原地索引，文件移动入口拒绝任何目录任务。
+    if (task.asset.kind === 'directory') throw new Error('文件夹仅支持原地索引，不能移动');
     const original = task.asset.fileName, ext = path.extname(original), stem = original.slice(0, original.length - ext.length);
     const category = task.asset.relativePath.split('/')[0];
     const source = await stat(task.source);
@@ -814,10 +804,7 @@ export class LibraryService {
     // 验证目标仍位于所属资料库，防止任务路径被替换。
     const target = await this.checkedPath(task.libraryId, task.asset.relativePath);
     if (target !== task.target) throw new Error('任务目标路径不一致');
-    if (task.asset.kind === 'directory') {
-      await this.directoryTransfer.verify(task);
-      return;
-    }
+    if (task.asset.kind === 'directory') throw new Error('文件夹仅支持原地索引，不能移动');
     const s = await stat(target);
     // 同盘移动没有复制内容，核对身份、大小和修改时间即可。
     if (task.transferMode === 'rename') {
@@ -833,10 +820,7 @@ export class LibraryService {
     // 取消与目标校验发生在资料提交前，失败时可回退直接移动。
     this.checkCancelled();
     await this.verifyTarget(task);
-    if (task.asset.kind === 'directory') {
-      await this.directoryTransfer.verifySource(task);
-      await this.directoryTransfer.verify(task, true);
-    }
+
     // 原子提交资料与任务状态，提交回包丢失时由持久化状态判断是否回退。
     const a = await dataStore.request<Asset>({
       operation: 'commit',
@@ -871,9 +855,8 @@ export class LibraryService {
     // 验证目标有效后才能结束任务或删除复制来源。
     try {
       await this.verifyTarget(task);
-      if (task.asset.kind === 'directory') await this.directoryTransfer.cleanupSource(task);
       // 重命名已移走来源，原位置的新文件属于用户，不能当作待清理副本。
-      const source = task.asset.kind === 'directory' || task.transferMode === 'rename' ? undefined : await stat(task.source);
+      const source = task.transferMode === 'rename' ? undefined : await stat(task.source);
       if (source) {
         if (!unchanged(source, task.sourceIdentity) || (await this.digest(task.source)) !== task.digest) throw new Error('源文件已变更，保留源文件等待人工检查');
         // Recheck both identities immediately before unlinking.
@@ -928,8 +911,7 @@ export class LibraryService {
       if (task.transferMode === 'rename') {
         await this.rollbackRename(task);
       } else {
-        if (task.asset.kind === 'directory') await this.directoryTransfer.removeTarget(task);
-        const target = task.asset.kind === 'directory' ? undefined : await stat(task.target);
+        const target = await stat(task.target);
         if (target) {
           if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) throw new Error('目标归属无法确认，保留文件等待人工检查');
           await fs.unlink(task.target);
@@ -981,6 +963,7 @@ export class LibraryService {
         // 原地索引允许源盘离线时移除，绝不调用回收站或删除源目录。
         const a = await this.asset(id);
         if (a.state === 'deleted') throw new Error('资料项已删除');
+        if (a.kind === 'directory' && a.storageMode !== 'reference') throw new Error('文件夹仅支持原地索引');
         if (a.storageMode === 'reference') {
           await this.referenceTask('delete', a.libraryId, a.sourcePath, a.categoryId, a.fileName, metadata(a), randomUUID(), a);
           return;
@@ -1019,7 +1002,7 @@ export class LibraryService {
       });
   }
 
-  // 恢复未完成任务，原地索引仅重建记录，历史搬运任务继续校验和清理。
+  // 恢复未完成的原地索引和普通文件移动任务，不提供文件夹搬运恢复。
   async recover(onlyId?: string): Promise<void> {
     // 恢复时阻止其他导入或删除任务修改相同资料。
     return this.exclusive(
@@ -1045,7 +1028,9 @@ export class LibraryService {
               await this.finishReference(task);
               continue;
             }
-            // 归档任务需要所属资料库在线，并验证实际目标位置。
+            // 文件夹不提供搬运或搬运恢复，文件任务才进入归档流程。
+            if (task.asset.kind === 'directory') throw new Error('文件夹仅支持原地索引，不能恢复搬运');
+            // 普通文件任务需要所属资料库在线，并验证实际目标位置。
             await this.library(task.libraryId);
             if (task.kind === 'delete') {
               const current = await stat(await this.checkedPath(task.libraryId, task.asset.relativePath));
@@ -1066,20 +1051,6 @@ export class LibraryService {
             // 新同盘任务按重命名记录恢复，历史任务继续使用摘要与清单流程。
             if (task.transferMode === 'rename') {
               await this.recoverRename(task);
-              continue;
-            }
-            if (task.asset.kind === 'directory') {
-              const target = await stat(task.target);
-              if (!target) {
-                task.targetIdentity = undefined;
-                await this.createTarget(task);
-              } else if (task.stage !== 'ready') {
-                await this.directoryTransfer.verifySource(task);
-                await this.directoryTransfer.removeTarget(task);
-                task.targetIdentity = undefined;
-                await this.createTarget(task);
-              }
-              await this.finish(task);
               continue;
             }
             const target = await stat(task.target),
