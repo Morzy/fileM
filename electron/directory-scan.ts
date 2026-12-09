@@ -17,12 +17,12 @@ async function inspect(p: string): Promise<Stats | undefined> {
   // 扫描只读取属性，不写入或移动源文件。
   try {
     const s = await fs.lstat(p);
-    if (s.isSymbolicLink() || !s.isDirectory() && !s.isFile()) throw new Error('文件夹内不支持符号链接、快捷目录或特殊文件：' + p);
+    if (s.isSymbolicLink() || !s.isDirectory() && !s.isFile()) {throw new Error('文件夹内不支持符号链接、快捷目录或特殊文件：' + p);}
     // 类型有效后返回扫描属性，由调用方累计容量。
     return s;
   } catch (e) {
     // 文件不存在时由调用方决定是否中止扫描，其他错误保留原原因。
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {return undefined;}
     throw e;
   }
 }
@@ -32,8 +32,8 @@ async function safePath(root: string, relativePath: string): Promise<string> {
   // 相对路径必须指向根目录内部，禁止解析到外部位置。
   const p = path.resolve(root, ...relativePath.split('/'));
   const relative = path.relative(root, p);
-  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw new Error('内部路径越出文件夹');
-  if (path.relative(path.dirname(p), await fs.realpath(path.dirname(p))) !== '') throw new Error('文件夹内部目录已被重定向');
+  if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {throw new Error('内部路径越出文件夹');}
+  if (path.relative(path.dirname(p), await fs.realpath(path.dirname(p))) !== '') {throw new Error('文件夹内部目录已被重定向');}
   // 返回经过边界与重定向检查的实际扫描路径。
   return p;
 }
@@ -46,7 +46,7 @@ export async function scanDirectoryAsset(root: string,
   }, onProgress?: (progress: DirectoryScanProgress) => void): Promise<DirectoryEntry[]> {
   // 验证根目录及实际路径，拒绝符号链接重定向。
   const rootStat = await inspect(root);
-  if (!rootStat?.isDirectory() || path.relative(root, await fs.realpath(root)) !== '') throw new Error('文件夹不存在或已被重定向');
+  if (!rootStat?.isDirectory() || path.relative(root, await fs.realpath(root)) !== '') {throw new Error('文件夹不存在或已被重定向');}
   const result: DirectoryEntry[] = [],
     pending = [''];
   // 总文件数尚未知，先从零开始累计扫描统计。
@@ -69,7 +69,7 @@ export async function scanDirectoryAsset(root: string,
       check();
       const child = relative ? relative + '/' + item.name : item.name;
       const s = await inspect(await safePath(root, child));
-      if (!s) throw new Error('扫描期间文件已被移除：' + child);
+      if (!s) {throw new Error('扫描期间文件已被移除：' + child);}
       result.push({
         relativePath: child,
         kind: s.isDirectory() ? 'directory' : 'file',

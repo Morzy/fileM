@@ -13,7 +13,7 @@ let llm: LLMService;
 let initializationError = '';
 let quitting = false;
 const service = new LibraryService(p => shell.trashItem(p), task => {
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('task:progress', task);
+  if (mainWindow && !mainWindow.isDestroyed()) {mainWindow.webContents.send('task:progress', task);}
 });
 
 function createWindow(): void {
@@ -33,14 +33,14 @@ function createWindow(): void {
     action: 'deny'
   }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
-  if (process.env.NODE_ENV === 'development' && process.env.ELECTRON_RENDERER_URL) mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);else mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+  if (process.env.NODE_ENV === 'development' && process.env.ELECTRON_RENDERER_URL) {mainWindow.loadURL(process.env.ELECTRON_RENDERER_URL);}else {mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));}
 }
 
 const locked = app.requestSingleInstanceLock();
-if (!locked) app.quit();else {
+if (!locked) {app.quit();}else {
   app.on('second-instance', () => {
     if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
+      if (mainWindow.isMinimized()) {mainWindow.restore();}
       mainWindow.focus();
     }
   });
@@ -67,15 +67,15 @@ if (!locked) app.quit();else {
     }
     createWindow();
     app.on('activate', () => {
-      if (!BrowserWindow.getAllWindows().length) createWindow();
+      if (!BrowserWindow.getAllWindows().length) {createWindow();}
     });
   });
 }
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin') {app.quit();}
 });
 app.on('before-quit', event => {
-  if (quitting) return;
+  if (quitting) {return;}
   event.preventDefault();
   quitting = true;
   llm?.cancelAll();
@@ -83,14 +83,14 @@ app.on('before-quit', event => {
 });
 
 function trusted(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): void {
-  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('不可信的请求来源');
+  if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {throw new Error('不可信的请求来源');}
 }
 
 function handle(channel: string, callback: (...args: any[]) => unknown): void {
   ipcMain.handle(channel, (event, ...args) => {
     trusted(event);
-    if (quitting) throw new Error('应用正在退出');
-    if (initializationError && channel !== 'library:snapshot' && channel !== 'storage:open-directory') throw new Error(initializationError);
+    if (quitting) {throw new Error('应用正在退出');}
+    if (initializationError && channel !== 'library:snapshot' && channel !== 'storage:open-directory') {throw new Error(initializationError);}
     return callback(...args);
   });
 }
@@ -199,12 +199,12 @@ function registerAssetHandlers(): void {
     // 校验搜索条件并查询匹配资料。
     (query: SearchQuery) => {
       // 拒绝格式错误的搜索字段和正则选项。
-      if (!object(query)) throw new Error('搜索参数无效');
-      for (const key of ['term', 'category', 'company']) if (query[key] !== undefined && typeof query[key] !== 'string') throw new Error('搜索字段必须是文本');
-      if (query.regex !== undefined && typeof query.regex !== 'boolean') throw new Error('正则选项无效');
+      if (!object(query)) {throw new Error('搜索参数无效');}
+      for (const key of ['term', 'category', 'company']) {if (query[key] !== undefined && typeof query[key] !== 'string') {throw new Error('搜索字段必须是文本');}}
+      if (query.regex !== undefined && typeof query.regex !== 'boolean') {throw new Error('正则选项无效');}
       // 校验资料库 ID 和非负整数分页参数。
-      if (query.libraryId !== undefined) positiveId(query.libraryId);
-      for (const key of ['limit', 'offset']) if (query[key] !== undefined && (!Number.isSafeInteger(query[key]) || Number(query[key]) < 0)) throw new Error('分页参数无效');
+      if (query.libraryId !== undefined) {positiveId(query.libraryId);}
+      for (const key of ['limit', 'offset']) {if (query[key] !== undefined && (!Number.isSafeInteger(query[key]) || Number(query[key]) < 0)) {throw new Error('分页参数无效');}}
       // 返回跨资料库搜索结果。
       return dataStore.request({ operation: 'search', query });
     });
@@ -246,7 +246,7 @@ function registerAssetHandlers(): void {
       // 解析有效路径后交给系统打开。
       const error = await shell.openPath(await service.pathForAsset(id));
       // 系统返回失败原因时通知界面。
-      if (error) throw new Error('打开文件失败：' + error);
+      if (error) {throw new Error('打开文件失败：' + error);}
     });
   handle('asset:locate',
     // 在资源管理器或 Finder 中定位资料。
@@ -260,7 +260,7 @@ function registerAssetHandlers(): void {
       // 校验内部文件路径后交给系统打开。
       const error = await shell.openPath(await service.pathForIndexedFile(id));
       // 将系统打开错误转为界面可见异常。
-      if (error) throw new Error('打开内部文件失败：' + error);
+      if (error) {throw new Error('打开内部文件失败：' + error);}
     });
   handle('asset:file-locate',
     // 在系统文件管理器中定位内部索引文件。
@@ -274,8 +274,8 @@ function registerAssetHandlers(): void {
     async (assetId, term, limit, offset, regex = false) => {
       // 查询前确认资料为文件夹并校验筛选及分页参数。
       const asset = await service.asset(assetId);
-      if (asset.kind !== 'directory') throw new Error('只能查询文件夹内部文件');
-      if (typeof term !== 'string' || typeof regex !== 'boolean' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('文件索引查询参数无效');
+      if (asset.kind !== 'directory') {throw new Error('只能查询文件夹内部文件');}
+      if (typeof term !== 'string' || typeof regex !== 'boolean' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) {throw new Error('文件索引查询参数无效');}
       // 返回存储层的内部文件分页结果。
       return dataStore.request({ operation: 'indexedFiles', regex, assetId: positiveId(assetId), term, limit, offset });
     });
@@ -294,7 +294,7 @@ function registerLegacyHandlers(): void {
     // 校验搜索参数并分页查询旧索引。
     (term, limit, offset) => {
       // 拒绝无效关键词和分页参数。
-      if (typeof term !== 'string' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) throw new Error('旧索引查询参数无效');
+      if (typeof term !== 'string' || !Number.isSafeInteger(limit) || !Number.isSafeInteger(offset) || offset < 0) {throw new Error('旧索引查询参数无效');}
       // 返回旧索引的只读搜索结果。
       return dataStore.request({ operation: 'legacy', term, limit, offset });
     });
@@ -342,7 +342,7 @@ function registerStorageHandlers(): void {
       const info = await dataStore.getStorageInfo();
       const error = await shell.openPath(path.dirname(info.dataPath));
       // 系统无法打开目录时将原因传回界面。
-      if (error) throw new Error(error);
+      if (error) {throw new Error(error);}
     });
 }
 

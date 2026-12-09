@@ -40,11 +40,11 @@ export default function IndexedFilesPanel({
       // 延迟请求以合并快速输入，避免为每次按键重复搜索。
       const timer = setTimeout(() => {
         void window.electronAPI.indexedFiles(asset.id, term, 50, offset, regex).then(page => {
-          if (!cancelled) setPage(page);
+          if (!cancelled) {setPage(page);}
         }).catch(e => {
-          if (!cancelled) setError(e.message);
+          if (!cancelled) {setError(e.message);}
         }).finally(() => {
-          if (!cancelled) setLoading(false);
+          if (!cancelled) {setLoading(false);}
         });
       }, 150);
       // 条件变化或面板关闭时忽略旧响应并释放计时器。

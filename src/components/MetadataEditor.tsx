@@ -20,7 +20,7 @@ export function readDraft(draft: Draft): Metadata {
   } catch {
     throw new Error('扩展信息不是有效 JSON，请修正后保存');
   }
-  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) throw new Error('扩展信息必须是 JSON 对象');
+  if (!extra || typeof extra !== 'object' || Array.isArray(extra)) {throw new Error('扩展信息必须是 JSON 对象');}
   return {
     ...draft.value,
     tags: draft.tagsText.split(/[,，]/).map(t => t.trim()).filter(Boolean),
@@ -48,7 +48,7 @@ export default function MetadataEditor({
     [error, setError] = useState('');
   const active = useRef('');
   useEffect(() => () => {
-    if (active.current) window.electronAPI.cancelAnalysis(active.current);
+    if (active.current) {window.electronAPI.cancelAnalysis(active.current);}
   }, []);
 
   function field(key: keyof Metadata, value: string) {
@@ -74,7 +74,7 @@ export default function MetadataEditor({
     setError('');
     try {
       const candidate = await window.electronAPI.analyze(id, draft.value.rawText, fileName, categories.map(c => c.name));
-      if (active.current !== id) return;
+      if (active.current !== id) {return;}
       onChange(current => {
         let original: Metadata;
         try {
@@ -90,9 +90,9 @@ export default function MetadataEditor({
           extraText: JSON.stringify(merged.extra, null, 2)
         };
       });
-      if (candidate.category) onCategory?.(candidate.category);
+      if (candidate.category) {onCategory?.(candidate.category);}
     } catch (e) {
-      if (active.current === id) setError((e as Error).message);
+      if (active.current === id) {setError((e as Error).message);}
     } finally {
       if (active.current === id) {
         active.current = '';

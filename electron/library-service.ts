@@ -38,10 +38,10 @@ function within(root: string, target: string): boolean {
 async function stat(p: string): Promise<Identity | undefined> {
   try {
     const s = await fs.lstat(p);
-    if (!s.isFile() && !s.isDirectory() || s.isSymbolicLink()) throw new Error('只支持普通文件或文件夹，不能操作符号链接或特殊文件');
+    if (!s.isFile() && !s.isDirectory() || s.isSymbolicLink()) {throw new Error('只支持普通文件或文件夹，不能操作符号链接或特殊文件');}
     return identity(s);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') {return undefined;}
     throw e;
   }
 }
@@ -54,7 +54,7 @@ async function syncDirectory(directory: string): Promise<void> {
   } catch (e) {
     // Windows does not expose directory fsync through Node; do not hide I/O failures.
     const code = (e as NodeJS.ErrnoException).code;
-    if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EISDIR', 'EINVAL', 'ENOTSUP'].includes(code || '')) throw e;
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EISDIR', 'EINVAL', 'ENOTSUP'].includes(code || '')) {throw e;}
   } finally {
     await handle?.close();
   }
@@ -70,7 +70,7 @@ export class LibraryService {
   constructor(private trash: (p: string) => Promise<void>, private notify: (task: FileTask) => void = () => {}) {}
 
   private async exclusive<T>(work: () => Promise<T>): Promise<T> {
-    if (this.busy) throw new Error('文件操作正在进行，请等待完成');
+    if (this.busy) {throw new Error('文件操作正在进行，请等待完成');}
     this.busy = true;
     const running = work();
     this.running = running;
@@ -89,11 +89,11 @@ export class LibraryService {
   }
 
   cancel(id: string): void {
-    if (id === this.activeId) this.cancelled = true;
+    if (id === this.activeId) {this.cancelled = true;}
   }
 
   private checkCancelled(): void {
-    if (this.cancelled) throw new Error('操作已取消，源文件保留');
+    if (this.cancelled) {throw new Error('操作已取消，源文件保留');}
   }
 
   async libraries(): Promise<Library[]> {
@@ -103,7 +103,7 @@ export class LibraryService {
     return Promise.all(libs.map(async l => {
       try {
         const s = await fs.stat(l.root);
-        if (!s.isDirectory()) throw new Error('资料库根目录不是目录');
+        if (!s.isDirectory()) {throw new Error('资料库根目录不是目录');}
         await fs.access(l.root, constants.W_OK | constants.R_OK);
         return {
           ...l,
@@ -121,14 +121,14 @@ export class LibraryService {
 
   async snapshot(): Promise<AppSnapshot> {
     const storage = await dataStore.getStorageInfo();
-    if (!storage.ready) return {
+    if (!storage.ready) {return {
       libraries: [],
       categories: [],
       currentLibraryId: this.currentLibraryId,
       storage,
       tasks: [],
       busy: this.busy
-    };
+    };}
     const [libraries, categories, tasks] = await Promise.all([this.libraries(), dataStore.request<Category[]>({
       operation: 'categories'
     }), dataStore.request<FileTask[]>({
@@ -145,16 +145,16 @@ export class LibraryService {
   }
 
   async switchLibrary(id: number): Promise<void> {
-    if (this.busy) throw new Error('文件操作进行时不能切换资料库');
+    if (this.busy) {throw new Error('文件操作进行时不能切换资料库');}
     positiveId(id);
-    if (!(await this.libraries()).some(l => l.id === id)) throw new Error('资料库未登记');
-    if (this.busy) throw new Error('文件操作进行时不能切换资料库');
+    if (!(await this.libraries()).some(l => l.id === id)) {throw new Error('资料库未登记');}
+    if (this.busy) {throw new Error('文件操作进行时不能切换资料库');}
     this.currentLibraryId = id;
   }
 
   async createLibrary(root: string, name: string): Promise<Library> {
     return this.exclusive(async () => {
-      if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('请选择绝对路径的资料库目录');
+      if (typeof root !== 'string' || !path.isAbsolute(root)) {throw new Error('请选择绝对路径的资料库目录');}
       root = await fs.realpath(root);
       const libs = await this.libraries();
       const existing = libs.find(l => path.relative(l.root, root) === '');
@@ -162,11 +162,11 @@ export class LibraryService {
         this.currentLibraryId = existing.id;
         return existing;
       }
-      if (libs.some(l => within(l.root, root) || within(root, l.root))) throw new Error('资料库根目录不能相互嵌套');
-      if (!(await fs.stat(root)).isDirectory()) throw new Error('资料库必须是目录');
+      if (libs.some(l => within(l.root, root) || within(root, l.root))) {throw new Error('资料库根目录不能相互嵌套');}
+      if (!(await fs.stat(root)).isDirectory()) {throw new Error('资料库必须是目录');}
       await fs.access(root, constants.W_OK | constants.R_OK);
       const entries = await fs.readdir(root);
-      if (entries.some(n => !ignored.has(n))) throw new Error('新资料库必须选择空目录（系统隐藏文件除外）');
+      if (entries.some(n => !ignored.has(n))) {throw new Error('新资料库必须选择空目录（系统隐藏文件除外）');}
       const created: string[] = [];
       try {
         for (const label of ['视频', '漫画', '游戏', '文档', '其他']) {
@@ -182,7 +182,7 @@ export class LibraryService {
         this.currentLibraryId = lib.id;
         return lib;
       } catch (e) {
-        for (const p of created) await fs.rmdir(p).catch(() => {});
+        for (const p of created) {await fs.rmdir(p).catch(() => {});}
         throw e;
       }
     });
@@ -196,7 +196,7 @@ export class LibraryService {
         operation: 'categories',
         libraryId
       });
-      if (categories.some(c => c.name.toLowerCase() === label.toLowerCase())) throw new Error('分类已存在');
+      if (categories.some(c => c.name.toLowerCase() === label.toLowerCase())) {throw new Error('分类已存在');}
       const p = path.join(l.root, label);
       await fs.mkdir(p);
       try {
@@ -215,23 +215,23 @@ export class LibraryService {
   private async library(id: number): Promise<Library> {
     positiveId(id);
     const l = (await this.libraries()).find(l => l.id === id);
-    if (!l) throw new Error('资料库未登记');
-    if (!l.available) throw new Error('资料库不可用：' + l.error);
+    if (!l) {throw new Error('资料库未登记');}
+    if (!l.available) {throw new Error('资料库不可用：' + l.error);}
     // Do not allow a replaced root symlink to redirect any operation.
-    if (path.relative(l.root, await fs.realpath(l.root)) !== '') throw new Error('资料库根目录已被重定向，请检查目录');
+    if (path.relative(l.root, await fs.realpath(l.root)) !== '') {throw new Error('资料库根目录已被重定向，请检查目录');}
     return l;
   }
 
   private async checkedPath(libraryId: number, relativePath: string): Promise<string> {
     const l = await this.library(libraryId);
-    if (typeof relativePath !== 'string' || path.isAbsolute(relativePath)) throw new Error('无效的资产路径');
+    if (typeof relativePath !== 'string' || path.isAbsolute(relativePath)) {throw new Error('无效的资产路径');}
     const parts = relativePath.split('/');
-    if (parts.length !== 2) throw new Error('资产必须位于根目录／分类／文件');
+    if (parts.length !== 2) {throw new Error('资产必须位于根目录／分类／文件');}
     parts.forEach(filename);
     const target = path.resolve(l.root, ...parts);
-    if (!within(l.root, target)) throw new Error('文件不在所属资料库内');
+    if (!within(l.root, target)) {throw new Error('文件不在所属资料库内');}
     const parent = await fs.realpath(path.dirname(target));
-    if (path.relative(path.dirname(target), parent) !== '') throw new Error('分类目录已被重定向');
+    if (path.relative(path.dirname(target), parent) !== '') {throw new Error('分类目录已被重定向');}
     return target;
   }
 
@@ -240,7 +240,7 @@ export class LibraryService {
       operation: 'asset',
       id: positiveId(id)
     });
-    if (!a) throw new Error('文件记录不存在');
+    if (!a) {throw new Error('文件记录不存在');}
     return a;
   }
 
@@ -248,12 +248,12 @@ export class LibraryService {
   async pathForAsset(id: number): Promise<string> {
     // 已移除的记录不能继续通过资料库打开。
     const a = await this.asset(id);
-    if (a.state === 'deleted') throw new Error(a.storageMode === 'reference' ? '文件夹索引已移除' : '文件已移入回收站');
+    if (a.state === 'deleted') {throw new Error(a.storageMode === 'reference' ? '文件夹索引已移除' : '文件已移入回收站');}
     // 原地索引只访问保存的绝对源路径，避免误用逻辑分类路径或被符号链接重定向。
     const p = a.storageMode === 'reference' ? a.sourcePath : await this.checkedPath(a.libraryId, a.relativePath);
     const s = await stat(p);
-    if (s && a.storageMode === 'reference' && path.relative(p, await fs.realpath(p)) !== '') throw new Error('原文件夹路径已被重定向');
-    if (s && (await fs.lstat(p)).isDirectory() !== (a.kind === 'directory')) throw new Error('资料项类型与实际路径不一致，请检查文件或文件夹');
+    if (s && a.storageMode === 'reference' && path.relative(p, await fs.realpath(p)) !== '') {throw new Error('原文件夹路径已被重定向');}
+    if (s && (await fs.lstat(p)).isDirectory() !== (a.kind === 'directory')) {throw new Error('资料项类型与实际路径不一致，请检查文件或文件夹');}
     // 文件夹被外部移动时保留搜索记录，恢复到原位置后重新标记为可用。
     if (!s) {
       await dataStore.request({
@@ -263,11 +263,11 @@ export class LibraryService {
       });
       throw new Error('文件不存在，可能已被外部移动或删除');
     }
-    if (a.state === 'missing') await dataStore.request({
+    if (a.state === 'missing') {await dataStore.request({
       operation: 'state',
       id: a.id,
       state: 'active'
-    });
+    });}
     // 打开、定位和内部文件索引统一使用实际路径。
     return p;
   }
@@ -277,19 +277,19 @@ export class LibraryService {
       operation: 'indexedFile',
       id: positiveId(id)
     });
-    if (!file) throw new Error('内部文件索引已更新，请重新搜索');
+    if (!file) {throw new Error('内部文件索引已更新，请重新搜索');}
     const a = await this.asset(file.assetId);
-    if (a.kind !== 'directory') throw new Error('内部文件不属于文件夹资料');
+    if (a.kind !== 'directory') {throw new Error('内部文件不属于文件夹资料');}
     const root = await this.pathForAsset(a.id),
       parts = file.relativePath.split('/');
-    if (path.isAbsolute(file.relativePath) || parts.some(p => !p || p === '.' || p === '..' || p.includes('\0'))) throw new Error('无效的内部文件路径');
+    if (path.isAbsolute(file.relativePath) || parts.some(p => !p || p === '.' || p === '..' || p.includes('\0'))) {throw new Error('无效的内部文件路径');}
     const target = path.resolve(root, ...parts);
-    if (!within(root, target) || path.relative(path.dirname(target), await fs.realpath(path.dirname(target))) !== '') throw new Error('内部文件路径已被重定向');
+    if (!within(root, target) || path.relative(path.dirname(target), await fs.realpath(path.dirname(target))) !== '') {throw new Error('内部文件路径已被重定向');}
     const s = await fs.lstat(target).catch(e => {
-      if (e.code === 'ENOENT') throw new Error('内部文件已移动或删除，请更新文件夹索引');
+      if (e.code === 'ENOENT') {throw new Error('内部文件已移动或删除，请更新文件夹索引');}
       throw e;
     });
-    if (!s.isFile() || s.isSymbolicLink()) throw new Error('内部路径不是普通文件，请更新索引');
+    if (!s.isFile() || s.isSymbolicLink()) {throw new Error('内部路径不是普通文件，请更新索引');}
     return target;
   }
 
@@ -301,7 +301,7 @@ export class LibraryService {
       async () => {
         // 校验资料类型和原目录，目录离线时保留已有记录。
         const a = await this.asset(id);
-        if (a.kind !== 'directory') throw new Error('只能更新文件夹的内部文件索引');
+        if (a.kind !== 'directory') {throw new Error('只能更新文件夹的内部文件索引');}
         const root = await this.pathForAsset(a.id);
         const task: FileTask = {
           id: randomUUID(), kind: 'import', libraryId: a.libraryId, assetId: a.id,
@@ -335,7 +335,7 @@ export class LibraryService {
   async prepare(libraryId: number, sources: string[]): Promise<PreparedImport[]> {
     // 校验目标资料库和批量选择数量，再准备分类与资料库信息。
     await this.library(libraryId);
-    if (!Array.isArray(sources) || sources.length > 1000) throw new Error('一次最多选择 1000 个文件或文件夹');
+    if (!Array.isArray(sources) || sources.length > 1000) {throw new Error('一次最多选择 1000 个文件或文件夹');}
     const categories = await dataStore.request<Category[]>({
       operation: 'categories',
       libraryId
@@ -346,28 +346,28 @@ export class LibraryService {
     const result: PreparedImport[] = [];
     // 按实际路径去重，避免重复索引或移动已由文件夹索引覆盖的内部文件。
     for (const source of [...new Set(sources)]) {
-      if (typeof source !== 'string' || !path.isAbsolute(source)) throw new Error('文件路径无效');
+      if (typeof source !== 'string' || !path.isAbsolute(source)) {throw new Error('文件路径无效');}
       const s = await stat(source);
-      if (!s) throw new Error('文件不存在：' + source);
+      if (!s) {throw new Error('文件不存在：' + source);}
       const canonical = await fs.realpath(source);
       const kind = (await fs.lstat(source)).isDirectory() ? 'directory' : 'file';
-      if (kind === 'directory' && libs.some(l => path.relative(canonical, l.root) === '' || within(canonical, l.root))) throw new Error('不能导入资料库根目录或包含资料库的上级目录');
+      if (kind === 'directory' && libs.some(l => path.relative(canonical, l.root) === '' || within(canonical, l.root))) {throw new Error('不能导入资料库根目录或包含资料库的上级目录');}
       let existing = await dataStore.request<Asset | undefined>({ operation: 'assetAtSource', source: canonical });
-      if (existing && path.relative(canonical, existing.sourcePath) !== '' && within(canonical, existing.sourcePath)) throw new Error('文件夹包含已单独纳管的资料项，不能整体导入');
+      if (existing && path.relative(canonical, existing.sourcePath) !== '' && within(canonical, existing.sourcePath)) {throw new Error('文件夹包含已单独纳管的资料项，不能整体导入');}
       // 未被原地索引覆盖时，再检查资料库内已经归档的文件和目录。
       for (const l of libs) {
-        if (existing) break;
-        if (within(l.root, canonical)) existing = await dataStore.request({
+        if (existing) {break;}
+        if (within(l.root, canonical)) {existing = await dataStore.request({
           operation: 'assetContainingPath',
           libraryId: l.id,
           relativePath: path.relative(l.root, canonical).split(path.sep).join('/')
-        });
-        if (existing) break;
+        });}
+        if (existing) {break;}
         if (kind === 'directory' && within(l.root, canonical) && (await dataStore.request<number>({
           operation: 'assetsUnderPath',
           libraryId: l.id,
           relativePath: path.relative(l.root, canonical).split(path.sep).join('/')
-        }))) throw new Error('文件夹包含已单独纳管的资料项，不能整体导入');
+        }))) {throw new Error('文件夹包含已单独纳管的资料项，不能整体导入');}
       }
       const fileName = filename(path.basename(source));
       const ext = path.extname(fileName).toLowerCase();
@@ -427,7 +427,7 @@ export class LibraryService {
   }
 
   async edit(id: number, value: Metadata): Promise<Asset> {
-    if (this.busy) throw new Error('请等待文件操作完成后修改信息');
+    if (this.busy) {throw new Error('请等待文件操作完成后修改信息');}
     return dataStore.request({
       operation: 'edit',
       id: positiveId(id),
@@ -436,7 +436,7 @@ export class LibraryService {
   }
 
   private async save(task: FileTask, stage?: FileTask['stage'], error?: string): Promise<void> {
-    if (stage) task.stage = stage;
+    if (stage) {task.stage = stage;}
     task.error = error;
     await dataStore.request({
       operation: 'taskSave',
@@ -463,7 +463,7 @@ export class LibraryService {
   // 导入时将独立文件移动归档，文件夹则仅建立原地索引。
   async importFile(libraryId: number, source: string, categoryId: number, value: Metadata, taskId = randomUUID(), options: ImportOptions = {}): Promise<Asset> {
     // 校验索引选项，避免将错误配置写入持久化记录。
-    if (!object(options) || options.skipImageIndex !== undefined && typeof options.skipImageIndex !== 'boolean') throw new Error('图片索引选项必须是布尔值');
+    if (!object(options) || options.skipImageIndex !== undefined && typeof options.skipImageIndex !== 'boolean') {throw new Error('图片索引选项必须是布尔值');}
     // 导入与其他文件操作互斥，避免分类或记录在提交期间变化。
     return this.exclusive(
       // 根据来源类型选择移动归档或原地索引。
@@ -512,7 +512,7 @@ export class LibraryService {
   // 为原地文件夹导入、改名、换分类或移除索引创建可恢复的记录事务。
   private async referenceTask(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, taskId: string, previous?: Asset, options: ImportOptions = {}): Promise<Asset> {
     // 校验任务与分类；此处的分类路径仅用于记录组织，不用于创建实际目录。
-    if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error('无效的任务 ID');
+    if (!/^[a-f0-9-]{36}$/i.test(taskId)) {throw new Error('无效的任务 ID');}
     this.activeId = taskId;
     const categories = await dataStore.request<Category[]>({ operation: 'categories', libraryId });
     const category = categories.find(
@@ -521,7 +521,7 @@ export class LibraryService {
         // 匹配用户选择的分类 ID。
         return c.id === positiveId(categoryId);
       });
-    if (!category) throw new Error('分类不属于此资料库，请选择或新增分类');
+    if (!category) {throw new Error('分类不属于此资料库，请选择或新增分类');}
     // 同名源文件夹可独立索引，只为显示名称增加后缀，不改动源目录。
     const original = filename(name);
     let relativePath = '';
@@ -530,12 +530,12 @@ export class LibraryService {
       name = suffix ? filename(original + ' (' + suffix + ')') : original;
       relativePath = category.name + '/' + name;
       const collision = await dataStore.request<Asset | undefined>({ operation: 'assetByPath', libraryId, relativePath });
-      if (!collision || collision.id === previous?.id || kind === 'delete') break;
-      if (suffix === 99999) throw new Error('同名资料过多');
+      if (!collision || collision.id === previous?.id || kind === 'delete') {break;}
+      if (suffix === 99999) {throw new Error('同名资料过多');}
     }
     // 新导入才需要读取源目录属性，修改或移除已有索引不要求源盘在线。
     const sourceIdentity = previous ? { dev: 0, ino: 0, size: previous.size, mtimeMs: Date.parse(previous.modifiedAt) } : await stat(source);
-    if (!sourceIdentity) throw new Error('源文件夹不存在');
+    if (!sourceIdentity) {throw new Error('源文件夹不存在');}
     const task: FileTask = {
       id: taskId, kind, libraryId, assetId: previous?.id, source, target: source, sourceIdentity,
       stage: 'planned', createdAt: new Date().toISOString(),
@@ -555,7 +555,7 @@ export class LibraryService {
       return await this.finishReference(task);
     } catch (error) {
       // 提交回包丢失时仍保留原任务状态，恢复时按任务 ID 检查已提交结果。
-      if (this.cancelled) await this.save(task, 'cancelled', (error as Error).message);
+      if (this.cancelled) {await this.save(task, 'cancelled', (error as Error).message);}
       throw error;
     }
   }
@@ -564,11 +564,11 @@ export class LibraryService {
   private async finishReference(task: FileTask): Promise<Asset> {
     // 已提交事务直接返回原记录，避免重启或回包丢失造成重复索引。
     const persisted = await dataStore.request<FileTask | undefined>({ operation: 'taskDetail', id: task.id });
-    if (persisted?.stage === 'done' && persisted.assetId) return this.asset(persisted.assetId);
+    if (persisted?.stage === 'done' && persisted.assetId) {return this.asset(persisted.assetId);}
     // 新导入使用当前目录清单；名称和分类变更保留已有内部文件索引。
     if (task.kind === 'import') {
       const current = await stat(task.source);
-      if (!current || !sameFile(current, task.sourceIdentity) || path.relative(task.source, await fs.realpath(task.source)) !== '') throw new Error('源文件夹缺失或已被替换，请重新导入');
+      if (!current || !sameFile(current, task.sourceIdentity) || path.relative(task.source, await fs.realpath(task.source)) !== '') {throw new Error('源文件夹缺失或已被替换，请重新导入');}
       // 确认导入之后边扫描边统计，通过任务通知显示累计数量和容量。
       const entries = await this.scanFolder(task.source, task);
       // 将新清单交给提交事务一次性保存，无需持久化搬运校验清单。
@@ -587,22 +587,22 @@ export class LibraryService {
   // 为普通文件创建可恢复的移动任务，拒绝目录来源。
   private async transfer(kind: FileTask['kind'], libraryId: number, source: string, categoryId: number, name: string, m: Metadata, previous?: Asset, taskId = randomUUID()): Promise<Asset> {
     // 校验任务标识与分类，避免重复任务或跨资料库写入。
-    if (!/^[a-f0-9-]{36}$/i.test(taskId)) throw new Error('无效的任务 ID');
+    if (!/^[a-f0-9-]{36}$/i.test(taskId)) {throw new Error('无效的任务 ID');}
     if ((await dataStore.request<FileTask[]>({
       operation: 'tasks'
-    })).some(t => t.id === taskId)) throw new Error('任务 ID 已存在');
+    })).some(t => t.id === taskId)) {throw new Error('任务 ID 已存在');}
     this.activeId = taskId;
     const categories = await dataStore.request<Category[]>({
       operation: 'categories',
       libraryId
     });
     const c = categories.find(c => c.id === positiveId(categoryId));
-    if (!c) throw new Error('分类不属于此资料库，请选择或新增分类');
+    if (!c) {throw new Error('分类不属于此资料库，请选择或新增分类');}
     const sourceIdentity = await stat(source);
-    if (!sourceIdentity) throw new Error('源文件不存在');
+    if (!sourceIdentity) {throw new Error('源文件不存在');}
     const target = await this.checkedPath(libraryId, c.name + '/' + name);
     // 文件夹导入已在上层转为原地索引，此处只接受普通文件。
-    if (!(await fs.lstat(source)).isFile()) throw new Error('文件夹仅支持原地索引，不能移动');
+    if (!(await fs.lstat(source)).isFile()) {throw new Error('文件夹仅支持原地索引，不能移动');}
     // 准备普通文件的目标记录，不为文件夹创建目标路径或复制清单。
     const asset: AssetInput = {
       ...m,
@@ -652,11 +652,11 @@ export class LibraryService {
   // 仅为普通文件创建移动目标，同盘直接重命名，跨盘复制并校验。
   private async createTarget(task: FileTask): Promise<void> {
     // 文件夹只能原地索引，文件移动入口拒绝任何目录任务。
-    if (task.asset.kind === 'directory') throw new Error('文件夹仅支持原地索引，不能移动');
+    if (task.asset.kind === 'directory') {throw new Error('文件夹仅支持原地索引，不能移动');}
     const original = task.asset.fileName, ext = path.extname(original), stem = original.slice(0, original.length - ext.length);
     const category = task.asset.relativePath.split('/')[0];
     const source = await stat(task.source);
-    if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件已变更，请重新导入');
+    if (!source || !unchanged(source, task.sourceIdentity)) {throw new Error('源文件已变更，请重新导入');}
     // 独占保留目标名称，普通文件和资料记录的同名冲突都不能覆盖。
     for (let suffix = 0; suffix < 100000; suffix++) {
       this.checkCancelled();
@@ -664,15 +664,15 @@ export class LibraryService {
       task.asset.fileName = name;
       task.asset.relativePath = category + '/' + name;
       task.target = await this.checkedPath(task.libraryId, task.asset.relativePath);
-      if (task.target === task.source || await dataStore.request({ operation: 'assetByPath', libraryId: task.libraryId, relativePath: task.asset.relativePath })) continue;
+      if (task.target === task.source || await dataStore.request({ operation: 'assetByPath', libraryId: task.libraryId, relativePath: task.asset.relativePath })) {continue;}
       try {
         // 重命名成功后不读取文件内容；系统确认跨盘时才进入复制分支。
-        if (await this.renameTarget(task)) return;
+        if (await this.renameTarget(task)) {return;}
         await this.copyTarget(task);
         return;
       } catch (error) {
         // 独占创建遇到同名文件时继续分配名称，其余错误交给任务回退处理。
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST' && !task.targetIdentity && !task.reservationIdentity) continue;
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST' && !task.targetIdentity && !task.reservationIdentity) {continue;}
         throw error;
       }
     }
@@ -696,16 +696,16 @@ export class LibraryService {
     }
     // 移动前再次核验源文件和占位归属，拒绝覆盖被外部替换的路径。
     const source = await stat(task.source), target = await stat(task.target);
-    if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件已变更，请重新导入');
-    if (!target || !unchanged(target, task.reservationIdentity!)) throw new Error('目标占位文件已被替换，保留文件等待检查');
+    if (!source || !unchanged(source, task.sourceIdentity)) {throw new Error('源文件已变更，请重新导入');}
+    if (!target || !unchanged(target, task.reservationIdentity!)) {throw new Error('目标占位文件已被替换，保留文件等待检查');}
     this.checkCancelled();
     try {
       await fs.rename(task.source, task.target);
     } catch (error) {
       // 只有跨文件系统错误才退回复制，权限或磁盘错误必须直接报告。
-      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'EXDEV') {throw error;}
       const current = await stat(task.target);
-      if (!current || !unchanged(current, task.reservationIdentity!)) throw new Error('目标占位文件已被替换，不能退回复制');
+      if (!current || !unchanged(current, task.reservationIdentity!)) {throw new Error('目标占位文件已被替换，不能退回复制');}
       await fs.unlink(task.target);
       task.reservationIdentity = undefined;
       task.transferMode = 'copy';
@@ -714,9 +714,9 @@ export class LibraryService {
     }
     // 重命名保留文件身份、容量和修改时间，无需计算整份内容摘要。
     task.targetIdentity = await stat(task.target);
-    if (!task.targetIdentity || !unchanged(task.targetIdentity, task.sourceIdentity)) throw new Error('移动后的文件身份不一致，保留文件等待检查');
+    if (!task.targetIdentity || !unchanged(task.targetIdentity, task.sourceIdentity)) {throw new Error('移动后的文件身份不一致，保留文件等待检查');}
     await syncDirectory(path.dirname(task.target));
-    if (path.dirname(task.source) !== path.dirname(task.target)) await syncDirectory(path.dirname(task.source));
+    if (path.dirname(task.source) !== path.dirname(task.target)) {await syncDirectory(path.dirname(task.source));}
     await this.save(task, 'ready');
     return true;
   }
@@ -738,9 +738,9 @@ export class LibraryService {
         while (true) {
           this.checkCancelled();
           const { bytesRead } = await reader.read(buffer, 0, buffer.length, position);
-          if (!bytesRead) break;
+          if (!bytesRead) {break;}
           let written = 0;
-          while (written < bytesRead) written += (await handle.write(buffer, written, bytesRead - written, position + written)).bytesWritten;
+          while (written < bytesRead) {written += (await handle.write(buffer, written, bytesRead - written, position + written)).bytesWritten;}
           position += bytesRead;
         }
         // 使用复制时的可写句柄同步数据，满足 Windows 的权限要求。
@@ -756,9 +756,9 @@ export class LibraryService {
     // 跨盘复制核验两端内容与源文件属性，提交前不删除来源。
     this.checkCancelled();
     task.digest = await this.digest(task.source);
-    if (task.digest !== await this.digest(task.target)) throw new Error('文件内容校验失败，源文件保留');
+    if (task.digest !== await this.digest(task.target)) {throw new Error('文件内容校验失败，源文件保留');}
     const source = await stat(task.source);
-    if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('复制期间源文件发生变化');
+    if (!source || !unchanged(source, task.sourceIdentity)) {throw new Error('复制期间源文件发生变化');}
     task.targetIdentity = await stat(task.target);
     await syncDirectory(path.dirname(task.target));
     await this.save(task, 'ready');
@@ -768,18 +768,18 @@ export class LibraryService {
   private async rollbackRename(task: FileTask): Promise<void> {
     // 如果目标仍是原占位，只移除本任务的空文件，来源保持不变。
     const target = await stat(task.target);
-    if (!target) return;
+    if (!target) {return;}
     if (task.reservationIdentity && unchanged(target, task.reservationIdentity)) {
       await fs.unlink(task.target);
       return;
     }
     // 数据已经移动时先核验其原身份，拒绝覆盖重新出现的源文件。
-    if (!unchanged(target, task.sourceIdentity)) throw new Error('移动目标已变更，保留文件等待人工检查');
+    if (!unchanged(target, task.sourceIdentity)) {throw new Error('移动目标已变更，保留文件等待人工检查');}
     const parent = path.dirname(task.source);
-    if (path.relative(parent, await fs.realpath(parent)) !== '') throw new Error('源目录已被重定向，不能回退移动');
+    if (path.relative(parent, await fs.realpath(parent)) !== '') {throw new Error('源目录已被重定向，不能回退移动');}
     const source = await stat(task.source);
     if (!task.rollbackIdentity) {
-      if (source) throw new Error('源位置已有文件，移动目标保留，不能自动回退');
+      if (source) {throw new Error('源位置已有文件，移动目标保留，不能自动回退');}
       // 独占源名称并保存占位归属，回退中断后仍能安全恢复。
       const reservation = await fs.open(task.source, 'wx');
       try {
@@ -793,26 +793,26 @@ export class LibraryService {
     }
     // 只将数据重命名到本任务创建的源占位，不执行复制或内容摘要。
     const currentTarget = await stat(task.target), currentSource = await stat(task.source);
-    if (!currentTarget || !unchanged(currentTarget, task.sourceIdentity) || !currentSource || !unchanged(currentSource, task.rollbackIdentity!)) throw new Error('回退期间文件已变更');
+    if (!currentTarget || !unchanged(currentTarget, task.sourceIdentity) || !currentSource || !unchanged(currentSource, task.rollbackIdentity!)) {throw new Error('回退期间文件已变更');}
     await fs.rename(task.target, task.source);
     await syncDirectory(parent);
-    if (parent !== path.dirname(task.target)) await syncDirectory(path.dirname(task.target));
+    if (parent !== path.dirname(task.target)) {await syncDirectory(path.dirname(task.target));}
   }
 
   // 核验目标归属，直接重命名检查原文件身份，复制和历史任务继续校验摘要。
   private async verifyTarget(task: FileTask): Promise<void> {
     // 验证目标仍位于所属资料库，防止任务路径被替换。
     const target = await this.checkedPath(task.libraryId, task.asset.relativePath);
-    if (target !== task.target) throw new Error('任务目标路径不一致');
-    if (task.asset.kind === 'directory') throw new Error('文件夹仅支持原地索引，不能移动');
+    if (target !== task.target) {throw new Error('任务目标路径不一致');}
+    if (task.asset.kind === 'directory') {throw new Error('文件夹仅支持原地索引，不能移动');}
     const s = await stat(target);
     // 同盘移动没有复制内容，核对身份、大小和修改时间即可。
     if (task.transferMode === 'rename') {
-      if (!s || !unchanged(s, task.sourceIdentity)) throw new Error('移动目标缺失或已变更，需人工检查');
+      if (!s || !unchanged(s, task.sourceIdentity)) {throw new Error('移动目标缺失或已变更，需人工检查');}
       return;
     }
     // 复制和历史硬链接任务必须核验完整摘要。
-    if (!s || !task.targetIdentity || !sameFile(s, task.targetIdentity) || !task.digest || (await this.digest(target)) !== task.digest) throw new Error('目标文件缺失或已变更，需人工检查');
+    if (!s || !task.targetIdentity || !sameFile(s, task.targetIdentity) || !task.digest || (await this.digest(target)) !== task.digest) {throw new Error('目标文件缺失或已变更，需人工检查');}
   }
 
   // 提交已就绪的资料记录；直接移动只完成任务，复制成功后才清理源文件。
@@ -858,10 +858,10 @@ export class LibraryService {
       // 重命名已移走来源，原位置的新文件属于用户，不能当作待清理副本。
       const source = task.transferMode === 'rename' ? undefined : await stat(task.source);
       if (source) {
-        if (!unchanged(source, task.sourceIdentity) || (await this.digest(task.source)) !== task.digest) throw new Error('源文件已变更，保留源文件等待人工检查');
+        if (!unchanged(source, task.sourceIdentity) || (await this.digest(task.source)) !== task.digest) {throw new Error('源文件已变更，保留源文件等待人工检查');}
         // Recheck both identities immediately before unlinking.
         const last = await stat(task.source);
-        if (!last || !unchanged(last, task.sourceIdentity)) throw new Error('源文件已变更');
+        if (!last || !unchanged(last, task.sourceIdentity)) {throw new Error('源文件已变更');}
         await fs.unlink(task.source);
         await syncDirectory(path.dirname(task.source));
       }
@@ -898,11 +898,11 @@ export class LibraryService {
     if (persisted && ['committed', 'pending-cleanup'].includes(persisted.stage)) {
       // 已提交事务保留目标，恢复时仅检查并结束任务。
       await this.save(persisted, 'pending-cleanup', error.message);
-      if (persisted.assetId) await dataStore.request({
+      if (persisted.assetId) {await dataStore.request({
         operation: 'state',
         id: persisted.assetId,
         state: 'pending-cleanup'
-      });
+      });}
       throw error;
     }
     try {
@@ -913,7 +913,7 @@ export class LibraryService {
       } else {
         const target = await stat(task.target);
         if (target) {
-          if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) throw new Error('目标归属无法确认，保留文件等待人工检查');
+          if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) {throw new Error('目标归属无法确认，保留文件等待人工检查');}
           await fs.unlink(task.target);
         }
       }
@@ -930,8 +930,8 @@ export class LibraryService {
     // 回退已经开始时只恢复源位置，不能再次把用户取消的移动提交。
     const source = await stat(task.source), target = await stat(task.target);
     if (task.rollbackIdentity) {
-      if (target) await this.rollbackRename(task);
-      else if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('回退文件缺失或已变更');
+      if (target) {await this.rollbackRename(task);}
+      else if (!source || !unchanged(source, task.sourceIdentity)) {throw new Error('回退文件缺失或已变更');}
       await this.save(task, 'failed', task.error || '已恢复中断的移动回退，可重新导入');
       return;
     }
@@ -943,9 +943,9 @@ export class LibraryService {
       return;
     }
     // 尚未移动时只移除本任务的空占位，重新执行移动或跨盘复制。
-    if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件缺失或已变更，不能恢复移动');
+    if (!source || !unchanged(source, task.sourceIdentity)) {throw new Error('源文件缺失或已变更，不能恢复移动');}
     if (target) {
-      if (!task.reservationIdentity || !unchanged(target, task.reservationIdentity)) throw new Error('目标归属无法确认，保留文件等待检查');
+      if (!task.reservationIdentity || !unchanged(target, task.reservationIdentity)) {throw new Error('目标归属无法确认，保留文件等待检查');}
       await fs.unlink(task.target);
     }
     task.reservationIdentity = undefined;
@@ -962,8 +962,8 @@ export class LibraryService {
       async () => {
         // 原地索引允许源盘离线时移除，绝不调用回收站或删除源目录。
         const a = await this.asset(id);
-        if (a.state === 'deleted') throw new Error('资料项已删除');
-        if (a.kind === 'directory' && a.storageMode !== 'reference') throw new Error('文件夹仅支持原地索引');
+        if (a.state === 'deleted') {throw new Error('资料项已删除');}
+        if (a.kind === 'directory' && a.storageMode !== 'reference') {throw new Error('文件夹仅支持原地索引');}
         if (a.storageMode === 'reference') {
           await this.referenceTask('delete', a.libraryId, a.sourcePath, a.categoryId, a.fileName, metadata(a), randomUUID(), a);
           return;
@@ -1014,12 +1014,12 @@ export class LibraryService {
         });
         for (const summary of tasks) {
           // 显式重试只处理指定任务，启动恢复处理所有未完成任务。
-          if (onlyId && summary.id !== onlyId || terminal.has(summary.stage)) continue;
+          if (onlyId && summary.id !== onlyId || terminal.has(summary.stage)) {continue;}
           const task = await dataStore.request<FileTask>({
             operation: 'taskDetail',
             id: summary.id
           });
-          if (onlyId && task.id !== onlyId || terminal.has(task.stage)) continue;
+          if (onlyId && task.id !== onlyId || terminal.has(task.stage)) {continue;}
           this.activeId = task.id;
           this.cancelled = false;
           try {
@@ -1029,7 +1029,7 @@ export class LibraryService {
               continue;
             }
             // 文件夹不提供搬运或搬运恢复，文件任务才进入归档流程。
-            if (task.asset.kind === 'directory') throw new Error('文件夹仅支持原地索引，不能恢复搬运');
+            if (task.asset.kind === 'directory') {throw new Error('文件夹仅支持原地索引，不能恢复搬运');}
             // 普通文件任务需要所属资料库在线，并验证实际目标位置。
             await this.library(task.libraryId);
             if (task.kind === 'delete') {
@@ -1040,10 +1040,10 @@ export class LibraryService {
                   task
                 });
                 await this.save(task, 'done');
-              } else await this.save(task, 'needs-review', '删除任务中断，文件仍存在；请检查后重新删除');
+              } else {await this.save(task, 'needs-review', '删除任务中断，文件仍存在；请检查后重新删除');}
               continue;
             }
-            if ((await this.checkedPath(task.libraryId, task.asset.relativePath)) !== task.target) throw new Error('任务目标路径不一致，需人工检查');
+            if ((await this.checkedPath(task.libraryId, task.asset.relativePath)) !== task.target) {throw new Error('任务目标路径不一致，需人工检查');}
             if (['committed', 'pending-cleanup'].includes(task.stage)) {
               await this.cleanupSource(task);
               continue;
@@ -1056,17 +1056,17 @@ export class LibraryService {
             const target = await stat(task.target),
               source = await stat(task.source);
             if (!target) {
-              if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('源文件缺失或已变更，不能恢复');
+              if (!source || !unchanged(source, task.sourceIdentity)) {throw new Error('源文件缺失或已变更，不能恢复');}
               task.targetIdentity = undefined;
               task.digest = undefined;
               await this.createTarget(task);
               await this.finish(task);
               continue;
             }
-            if (!task.targetIdentity && source && unchanged(source, task.sourceIdentity) && sameFile(source, target)) task.targetIdentity = target;
-            if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) throw new Error('目标归属无法确认，请检查后处理，软件不会删除该文件');
+            if (!task.targetIdentity && source && unchanged(source, task.sourceIdentity) && sameFile(source, target)) {task.targetIdentity = target;}
+            if (!task.targetIdentity || !sameFile(target, task.targetIdentity)) {throw new Error('目标归属无法确认，请检查后处理，软件不会删除该文件');}
             if (!task.digest) {
-              if (!source || !unchanged(source, task.sourceIdentity)) throw new Error('无法核验源文件');
+              if (!source || !unchanged(source, task.sourceIdentity)) {throw new Error('无法核验源文件');}
               const digest = await this.digest(task.source);
               if (digest !== (await this.digest(task.target))) {
                 await fs.unlink(task.target);

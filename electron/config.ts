@@ -28,7 +28,7 @@ export class ConfigStore {
   async load(): Promise<void> {
     try {
       const value: unknown = JSON.parse(await fs.readFile(this.file, 'utf8'));
-      if (!object(value)) throw new Error('配置文件必须是对象');
+      if (!object(value)) {throw new Error('配置文件必须是对象');}
       this.value = {
         currentLibraryId: Number.isSafeInteger(value.currentLibraryId) && Number(value.currentLibraryId) > 0 ? Number(value.currentLibraryId) : null,
         baseUrl: typeof value.baseUrl === 'string' ? value.baseUrl : this.value.baseUrl,
@@ -36,7 +36,7 @@ export class ConfigStore {
         encryptedKey: typeof value.encryptedKey === 'string' ? value.encryptedKey : undefined
       };
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('读取 config.json 失败：' + (e as Error).message);
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {throw new Error('读取 config.json 失败：' + (e as Error).message);}
     }
   }
 
@@ -88,9 +88,9 @@ export class ConfigStore {
   }
 
   key(): string {
-    if (this.sessionKey) return this.sessionKey;
-    if (!this.value.encryptedKey) return '';
-    if (!this.vault.isEncryptionAvailable()) throw new Error('当前系统无法解密已保存的密钥，请重新输入（仅用于当前会话）');
+    if (this.sessionKey) {return this.sessionKey;}
+    if (!this.value.encryptedKey) {return '';}
+    if (!this.vault.isEncryptionAvailable()) {throw new Error('当前系统无法解密已保存的密钥，请重新输入（仅用于当前会话）');}
     try {
       return this.vault.decryptString(Buffer.from(this.value.encryptedKey, 'base64'));
     } catch {
@@ -103,15 +103,15 @@ export class ConfigStore {
   }
 
   private async updateNow(settings: LLMSettings): Promise<LLMConfig> {
-    if (!object(settings) || typeof settings.baseUrl !== 'string' || typeof settings.model !== 'string') throw new Error('模型配置格式错误');
+    if (!object(settings) || typeof settings.baseUrl !== 'string' || typeof settings.model !== 'string') {throw new Error('模型配置格式错误');}
     let url: URL;
     try {
       url = new URL(settings.baseUrl);
     } catch {
       throw new Error('Base URL 无效');
     }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('Base URL 必须是无凭据、查询参数和片段的 HTTP(S) 地址');
-    if (settings.apiKey !== undefined && typeof settings.apiKey !== 'string') throw new Error('API Key 必须是文本');
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {throw new Error('Base URL 必须是无凭据、查询参数和片段的 HTTP(S) 地址');}
+    if (settings.apiKey !== undefined && typeof settings.apiKey !== 'string') {throw new Error('API Key 必须是文本');}
     const next = {
       ...this.value,
       baseUrl: url.toString().replace(/\/$/, ''),

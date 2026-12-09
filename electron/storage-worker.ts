@@ -18,7 +18,7 @@ function compactLater(): void {
 
 void engine.load().then(() => {
   port.on('message', (request: StorageRequest) => {
-    if (request.operation === 'close') clearTimeout(timer);
+    if (request.operation === 'close') {clearTimeout(timer);}
     queue = queue.then(async () => {
       try {
         const sequence = store.sequence,
@@ -27,7 +27,7 @@ void engine.load().then(() => {
           id: request.requestId,
           result
         } satisfies StorageResponse);
-        if (request.operation === 'close') port.close();else if (store.sequence !== sequence) compactLater();
+        if (request.operation === 'close') {port.close();}else if (store.sequence !== sequence) {compactLater();}
       } catch (e) {
         port.postMessage({
           id: request.requestId,

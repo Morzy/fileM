@@ -38,9 +38,9 @@ function validCounters(value: unknown): value is Counters {
 // 校验支持的资料和任务记录类型，任务使用字符串 ID，其余记录使用数值 ID。
 function validateChange(value: unknown): asserts value is RecordChange {
   // 拒绝未知记录类型和无效数据，避免损坏持久化状态。
-  if (!object(value) || !recordTypes.includes(value.type as RecordType) || !(typeof value.id === 'string' && value.id.length > 0 || Number.isSafeInteger(value.id) && Number(value.id) > 0) || value.delete !== true && !object(value.data)) throw new Error('JSONL 记录格式错误');
+  if (!object(value) || !recordTypes.includes(value.type as RecordType) || !(typeof value.id === 'string' && value.id.length > 0 || Number.isSafeInteger(value.id) && Number(value.id) > 0) || value.delete !== true && !object(value.data)) {throw new Error('JSONL 记录格式错误');}
   // 任务 ID 为字符串，资料与索引记录 ID 为正整数。
-  if ((value.type === 'task') !== (typeof value.id === 'string')) throw new Error('JSONL 记录 ID 类型错误');
+  if ((value.type === 'task') !== (typeof value.id === 'string')) {throw new Error('JSONL 记录 ID 类型错误');}
 }
 
 function checksum(value: Omit<Transaction, 'checksum'>): string {
@@ -53,7 +53,7 @@ async function syncDirectory(directory: string): Promise<void> {
     handle = await fs.open(directory, 'r');
     await handle.sync();
   } catch (e) {
-    if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EISDIR', 'EINVAL', 'ENOTSUP'].includes((e as NodeJS.ErrnoException).code || '')) throw e;
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EISDIR', 'EINVAL', 'ENOTSUP'].includes((e as NodeJS.ErrnoException).code || '')) {throw e;}
   } finally {
     await handle?.close();
   }
@@ -76,7 +76,7 @@ async function lines(file: string, visit: (text: string, line: number) => void, 
     let start = 0;
     while (true) {
       const end = chunk.indexOf(10, start);
-      if (end < 0) break;
+      if (end < 0) {break;}
       const part = chunk.subarray(start, end);
       pieces.push(part);
       length += part.length;
@@ -131,8 +131,8 @@ export class JsonlStore {
   }
 
   assertHealthy(): void {
-    if (this.failure) throw new Error(this.failure);
-    if (this.closed || !this.journal) throw new Error('JSONL 存储未就绪');
+    if (this.failure) {throw new Error(this.failure);}
+    if (this.closed || !this.journal) {throw new Error('JSONL 存储未就绪');}
   }
 
   get<T>(type: RecordType, id: number | string): T | undefined {
@@ -169,9 +169,9 @@ export class JsonlStore {
           const identity = this.lockIdentity;
           this.lockIdentity = undefined;
           const current = await fs.lstat(this.lockPath).catch(() => undefined);
-          if (current && identity.dev === current.dev && identity.ino === current.ino) await fs.unlink(this.lockPath).catch(() => {});
+          if (current && identity.dev === current.dev && identity.ino === current.ino) {await fs.unlink(this.lockPath).catch(() => {});}
         }
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') {throw e;}
         const before = await fs.lstat(this.lockPath),
           text = await fs.readFile(this.lockPath, 'utf8');
         let lock: unknown;
@@ -180,16 +180,16 @@ export class JsonlStore {
         } catch {
           throw new Error('存储锁文件损坏，请退出所有 FileM 实例后检查 .storage.lock');
         }
-        if (!object(lock) || !Number.isSafeInteger(lock.pid) || Number(lock.pid) <= 0 || typeof lock.owner !== 'string') throw new Error('存储锁格式错误');
+        if (!object(lock) || !Number.isSafeInteger(lock.pid) || Number(lock.pid) <= 0 || typeof lock.owner !== 'string') {throw new Error('存储锁格式错误');}
         let alive = true;
         try {
           process.kill(Number(lock.pid), 0);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ESRCH') alive = false;
+          if ((error as NodeJS.ErrnoException).code === 'ESRCH') {alive = false;}
         }
-        if (alive) throw new Error('此 JSONL 数据目录已被另一个 FileM 实例使用');
+        if (alive) {throw new Error('此 JSONL 数据目录已被另一个 FileM 实例使用');}
         const after = await fs.lstat(this.lockPath);
-        if (before.dev !== after.dev || before.ino !== after.ino || (await fs.readFile(this.lockPath, 'utf8')) !== text) continue;
+        if (before.dev !== after.dev || before.ino !== after.ino || (await fs.readFile(this.lockPath, 'utf8')) !== text) {continue;}
         await fs.unlink(this.lockPath); // Only a verified dead owner's lock may be removed.
       }
     }
@@ -197,20 +197,20 @@ export class JsonlStore {
   }
 
   private async releaseLock(): Promise<void> {
-    if (!this.lockIdentity) return;
+    if (!this.lockIdentity) {return;}
     const identity = this.lockIdentity;
     this.lockIdentity = undefined;
     try {
       const current = await fs.lstat(this.lockPath),
         lock = JSON.parse(await fs.readFile(this.lockPath, 'utf8'));
-      if (identity.dev === current.dev && identity.ino === current.ino && lock.owner === this.owner) await fs.unlink(this.lockPath);
+      if (identity.dev === current.dev && identity.ino === current.ino && lock.owner === this.owner) {await fs.unlink(this.lockPath);}
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {throw e;}
     }
   }
 
   async load(): Promise<void> {
-    if (this.journal || this.closed) throw new Error('JSONL 存储已初始化或关闭');
+    if (this.journal || this.closed) {throw new Error('JSONL 存储已初始化或关闭');}
     await fs.mkdir(path.dirname(this.dataPath), {
       recursive: true
     });
@@ -220,23 +220,23 @@ export class JsonlStore {
       try {
         await fs.stat(this.dataPath);
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === 'ENOENT') exists = false;else throw e;
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') {exists = false;}else {throw e;}
       }
       if (!exists) {
         const oldJournal = await fs.stat(this.journalPath).catch(e => {
-          if (e.code === 'ENOENT') return undefined;
+          if (e.code === 'ENOENT') {return undefined;}
           throw e;
         });
-        if (oldJournal?.size) throw new Error('JSONL 快照缺失，保留现有日志，请检查数据目录');
+        if (oldJournal?.size) {throw new Error('JSONL 快照缺失，保留现有日志，请检查数据目录');}
         await this.writeSnapshot();
       }
       let header: Header | undefined;
       await lines(this.dataPath, (text, line) => {
-        if (!text.trim()) return;
+        if (!text.trim()) {return;}
         try {
           const row: unknown = JSON.parse(text);
           if (!header) {
-            if (!object(row) || row.type !== 'header' || row.version !== 1 || !Number.isSafeInteger(row.sequence) || Number(row.sequence) < 0 || !validCounters(row.counters)) throw new Error('快照版本或头记录无效');
+            if (!object(row) || row.type !== 'header' || row.version !== 1 || !Number.isSafeInteger(row.sequence) || Number(row.sequence) < 0 || !validCounters(row.counters)) {throw new Error('快照版本或头记录无效');}
             header = row as unknown as Header;
             this.sequence = header.sequence;
             this.counters = {
@@ -245,32 +245,32 @@ export class JsonlStore {
             return;
           }
           validateChange(row);
-          if (row.delete) throw new Error('快照不能包含删除操作');
-          if (this.records.get(row.type)!.has(String(row.id))) throw new Error('快照存在重复记录 ID');
+          if (row.delete) {throw new Error('快照不能包含删除操作');}
+          if (this.records.get(row.type)!.has(String(row.id))) {throw new Error('快照存在重复记录 ID');}
           this.records.get(row.type)!.set(String(row.id), row.data);
         } catch (e) {
           throw new Error(this.dataPath + ' 第 ' + line + ' 行：' + (e as Error).message);
         }
       }, true);
-      if (!header) throw new Error('JSONL 快照为空或缺少头记录');
+      if (!header) {throw new Error('JSONL 快照为空或缺少头记录');}
       this.journal = await fs.open(this.journalPath, 'a+', 0o600);
       let journalSequence: number | undefined;
       const result = await lines(this.journalPath, (text, line) => {
         try {
           const tx: unknown = JSON.parse(text);
-          if (!object(tx) || !Number.isSafeInteger(tx.sequence) || Number(tx.sequence) <= 0 || !validCounters(tx.counters) || !Array.isArray(tx.changes) || typeof tx.checksum !== 'string') throw new Error('事务记录格式错误');
-          for (const change of tx.changes) validateChange(change);
+          if (!object(tx) || !Number.isSafeInteger(tx.sequence) || Number(tx.sequence) <= 0 || !validCounters(tx.counters) || !Array.isArray(tx.changes) || typeof tx.checksum !== 'string') {throw new Error('事务记录格式错误');}
+          for (const change of tx.changes) {validateChange(change);}
           const body = {
             sequence: tx.sequence as number,
             counters: tx.counters,
             changes: tx.changes as RecordChange[]
           };
-          if (checksum(body) !== tx.checksum) throw new Error('事务校验失败');
-          if (journalSequence !== undefined && body.sequence !== journalSequence + 1) throw new Error('事务序号不连续');
+          if (checksum(body) !== tx.checksum) {throw new Error('事务校验失败');}
+          if (journalSequence !== undefined && body.sequence !== journalSequence + 1) {throw new Error('事务序号不连续');}
           journalSequence = body.sequence;
-          if (body.sequence <= this.sequence) return; // A snapshot may have been renamed before the journal was truncated.
-          if (body.sequence !== this.sequence + 1) throw new Error('快照与日志序号不连续');
-          if (Object.keys(this.counters).some(k => body.counters[k as keyof Counters] < this.counters[k as keyof Counters])) throw new Error('事务 ID 计数器倒退');
+          if (body.sequence <= this.sequence) {return;} // A snapshot may have been renamed before the journal was truncated.
+          if (body.sequence !== this.sequence + 1) {throw new Error('快照与日志序号不连续');}
+          if (Object.keys(this.counters).some(k => body.counters[k as keyof Counters] < this.counters[k as keyof Counters])) {throw new Error('事务 ID 计数器倒退');}
           this.apply(body.changes, body.counters, body.sequence);
         } catch (e) {
           throw new Error(this.journalPath + ' 第 ' + line + ' 行：' + (e as Error).message);
@@ -290,7 +290,7 @@ export class JsonlStore {
 
   private apply(changes: RecordChange[], counters: Counters, sequence: number): void {
     for (const change of changes) {
-      if (change.delete) this.records.get(change.type)!.delete(String(change.id));else this.records.get(change.type)!.set(String(change.id), change.data);
+      if (change.delete) {this.records.get(change.type)!.delete(String(change.id));}else {this.records.get(change.type)!.set(String(change.id), change.data);}
     }
     this.counters = {
       ...counters
@@ -301,12 +301,12 @@ export class JsonlStore {
   async commit(changes: RecordChange[], counters: Counters = this.counters): Promise<void> {
     return this.serialize(async () => {
       this.assertHealthy();
-      if (!validCounters(counters) || Object.keys(this.counters).some(k => counters[k as keyof Counters] < this.counters[k as keyof Counters])) throw new Error('JSONL ID 计数器无效');
+      if (!validCounters(counters) || Object.keys(this.counters).some(k => counters[k as keyof Counters] < this.counters[k as keyof Counters])) {throw new Error('JSONL ID 计数器无效');}
       const seen = new Set<string>();
       for (const change of changes) {
         validateChange(change);
         const key = change.type + ':' + change.id;
-        if (seen.has(key)) throw new Error('事务存在重复记录');
+        if (seen.has(key)) {throw new Error('事务存在重复记录');}
         seen.add(key);
       }
       const body = {
@@ -347,7 +347,7 @@ export class JsonlStore {
         };
         let buffer = JSON.stringify(header) + '\n';
         // 按类型逐条写入，缓冲区达到阈值时落盘以控制内存。
-        for (const type of recordTypes) for (const [id, data] of this.records.get(type)!) {
+        for (const type of recordTypes) {for (const [id, data] of this.records.get(type)!) {
           buffer += JSON.stringify({
             type,
             id: type === 'task' ? id : Number(id),
@@ -357,9 +357,9 @@ export class JsonlStore {
             await handle.writeFile(buffer, 'utf8');
             buffer = '';
           }
-        }
+        }}
         // 写入剩余记录并同步文件，保证快照内容完整。
-        if (buffer) await handle.writeFile(buffer, 'utf8');
+        if (buffer) {await handle.writeFile(buffer, 'utf8');}
         await handle.sync();
       } finally {
         await handle.close();
@@ -386,7 +386,7 @@ export class JsonlStore {
   async close(compact = true): Promise<void> {
     await this.pending;
     try {
-      if (compact && this.journal && !this.failure) await this.compact();
+      if (compact && this.journal && !this.failure) {await this.compact();}
     } finally {
       this.closed = true;
       await this.journal?.close();

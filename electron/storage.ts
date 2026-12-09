@@ -14,12 +14,12 @@ const pending = new Map<number, {
 function fail(error: Error): void {
   ready = false;
   lastError = error.message;
-  for (const request of pending.values()) request.reject(error);
+  for (const request of pending.values()) {request.reject(error);}
   pending.clear();
 }
 
 export async function initialize(filePath: string): Promise<void> {
-  if (worker) throw new Error('本地存储已初始化');
+  if (worker) {throw new Error('本地存储已初始化');}
   dataPath = filePath;
   const initialized = new Promise<void>((resolve, reject) => pending.set(0, {
     resolve: () => {
@@ -36,16 +36,16 @@ export async function initialize(filePath: string): Promise<void> {
     });
     worker.on('message', (response: StorageResponse) => {
       const request = pending.get(response.id);
-      if (!request) return;
+      if (!request) {return;}
       pending.delete(response.id);
       if (response.error) {
         lastError = response.error;
         request.reject(new Error(response.error));
-      } else request.resolve(response.result);
+      } else {request.resolve(response.result);}
     });
     worker.on('error', fail);
     worker.on('exit', () => {
-      if (ready || pending.size) fail(new Error('本地存储进程已退出，请重新启动应用'));
+      if (ready || pending.size) {fail(new Error('本地存储进程已退出，请重新启动应用'));}
       worker = null;
     });
   } catch (error) {
@@ -54,7 +54,7 @@ export async function initialize(filePath: string): Promise<void> {
   await initialized;
 }
 export function request<T>(command: StorageCommand): Promise<T> {
-  if (!worker || !ready) return Promise.reject(new Error(lastError));
+  if (!worker || !ready) {return Promise.reject(new Error(lastError));}
   const id = nextId++;
   return new Promise<T>((resolve, reject) => {
     pending.set(id, {
@@ -73,13 +73,13 @@ export function request<T>(command: StorageCommand): Promise<T> {
   });
 }
 export async function getStorageInfo(): Promise<StorageInfo> {
-  if (!ready) return {
+  if (!ready) {return {
     ready: false,
     dataPath,
     totalRecords: 0,
     legacyRecords: 0,
     error: lastError
-  };
+  };}
   try {
     return await request({
       operation: 'info'
@@ -96,11 +96,11 @@ export async function getStorageInfo(): Promise<StorageInfo> {
 }
 export async function close(): Promise<void> {
   const current = worker;
-  if (!current) return;
+  if (!current) {return;}
   try {
-    if (ready) await request({
+    if (ready) {await request({
       operation: 'close'
-    });
+    });}
   } finally {
     ready = false;
     await current.terminate();

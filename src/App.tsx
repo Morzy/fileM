@@ -96,7 +96,7 @@ export default function App() {
     try {
       const s = await window.electronAPI.snapshot();
       setSnapshot(s);
-      if (s.error) setError(s.error);
+      if (s.error) {setError(s.error);}
     } catch (e) {
       setError((e as Error).message);
     }
@@ -112,7 +112,7 @@ export default function App() {
         (t) => {
           // 累计进度通过本地状态即时展示，不额外触发目录检查。
           setActiveTask(t);
-          if (!t.scanProgress || ['done', 'failed', 'cancelled'].includes(t.stage)) void refresh();
+          if (!t.scanProgress || ['done', 'failed', 'cancelled'].includes(t.stage)) {void refresh();}
         },
       );
       // 组件卸载时释放定时器和任务订阅。
@@ -135,13 +135,13 @@ export default function App() {
   }, [snapshot?.storage.totalRecords, revision]);
   useEffect(() => {
     const version = ++searchVersion.current;
-    if (!snapshot?.storage.ready || snapshot.error || page === 'settings') return;
+    if (!snapshot?.storage.ready || snapshot.error || page === 'settings') {return;}
     setLoading(true);
     const timer = setTimeout(() => {
       const request =
         page === 'legacy'
           ? window.electronAPI.legacy(term, 50, offset).then((r) => {
-              if (version === searchVersion.current) setLegacy(r);
+              if (version === searchVersion.current) {setLegacy(r);}
             })
           : window.electronAPI
               .search({
@@ -170,7 +170,7 @@ export default function App() {
           }
         })
         .finally(() => {
-          if (version === searchVersion.current) setLoading(false);
+          if (version === searchVersion.current) {setLoading(false);}
         });
     }, 180);
     return () => {
@@ -218,7 +218,7 @@ export default function App() {
     const version = ++selectionVersion.current;
     try {
       const a = await window.electronAPI.asset(id);
-      if (version === selectionVersion.current) select(a);
+      if (version === selectionVersion.current) {select(a);}
     } catch (e) {
       setError((e as Error).message);
     }
@@ -228,7 +228,7 @@ export default function App() {
   const queueItem = queue.find((q) => q.id === queueId) || queue.find((q) => q.status !== 'done');
 
   async function enqueue(paths: string[]) {
-    if (!paths.length) return;
+    if (!paths.length) {return;}
     if (!currentLibrary) {
       setError('请先设置当前资料库再导入文件');
       setCreateOpen(true);
@@ -321,7 +321,7 @@ export default function App() {
           );
           select(a);
           const next = queue.find((item) => item.id !== q.id && item.status !== 'done');
-          if (next) setQueueId(next.id);
+          if (next) {setQueueId(next.id);}
         } catch (e) {
           // 导入失败保留来源和草稿，用户可以检查原因后重试。
           updateQueue(q.id, (current) => ({
@@ -367,7 +367,7 @@ export default function App() {
       setError('模型建议了未知分类“' + name + '”，请选择已有分类或使用“新增分类”显式创建');
       return;
     }
-    if (!edited) set(c.id);
+    if (!edited) {set(c.id);}
   }
 
   const categoriesFor = (id: number): Category[] =>
@@ -415,7 +415,7 @@ export default function App() {
         }
       }}
       onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {setDragging(false);}
       }}
       onDrop={(e) => {
         e.preventDefault();
@@ -423,7 +423,7 @@ export default function App() {
         const paths = Array.from(e.dataTransfer.files)
           .map((f) => window.electronAPI.pathForFile(f))
           .filter(Boolean);
-        if (!busy) void enqueue(paths);
+        if (!busy) {void enqueue(paths);}
       }}
     >
       <aside className="sidebar">
@@ -765,7 +765,7 @@ export default function App() {
                               onClick={() => select(a)}
                               onDoubleClick={() => void open(a)}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter' && e.target === e.currentTarget) void open(a);
+                                if (e.key === 'Enter' && e.target === e.currentTarget) {void open(a);}
                               }}
                               onContextMenu={(e) => {
                                 e.preventDefault();
@@ -972,11 +972,11 @@ export default function App() {
                         disabled={busy}
                         onCategory={(name) => {
                           if (!categoriesFor(selected.libraryId).some((c) => c.name === name))
-                            setError(
+                            {setError(
                               '模型建议分类“' +
                                 name +
                                 '”，请通过新增分类显式创建；信息分析不会移动文件',
-                            );
+                            );}
                         }}
                       />
                       <button
@@ -1155,8 +1155,8 @@ export default function App() {
                   const a = context.asset;
                   select(a);
                   setContext(null);
-                  if (i < 2) void open(a, i === 1);
-                  else if (i === 5) setDeleteConfirm(true);
+                  if (i < 2) {void open(a, i === 1);}
+                  else if (i === 5) {setDeleteConfirm(true);}
                   else {
                     setTimeout(
                       () =>
@@ -1221,7 +1221,7 @@ export default function App() {
                     void window.electronAPI
                       .selectFolder()
                       .then((p) => {
-                        if (p) setRoot(p);
+                        if (p) {setRoot(p);}
                       })
                       .catch((e) => setError(e.message));
                   }}
@@ -1394,7 +1394,7 @@ export default function App() {
                         </p>
                         <button
                           onClick={() => {
-                            if (queueItem.assetId) void detail(queueItem.assetId);
+                            if (queueItem.assetId) {void detail(queueItem.assetId);}
                             setShowQueue(false);
                             setPage('library');
                           }}
