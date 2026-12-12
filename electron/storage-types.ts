@@ -173,6 +173,9 @@ export type StorageCommand = {
   categoryId: number;
   fileName: string;
 } | {
+  operation: 'deleteRecord';
+  id: number;
+} | {
   operation: 'asset';
   id: number;
 } | {

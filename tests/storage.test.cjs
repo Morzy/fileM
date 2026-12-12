@@ -632,7 +632,7 @@ async t => {
       assert.ok(await exists(sourcePath)); const hit=await search({ term:'提交回包丢失.zip' }); assert.equal(hit.total,1); assert.equal(hit.rows[0].state,'pending-cleanup'); assert.ok(await exists(await service.pathForAsset(hit.rows[0].id))); await service.recover(); assert.equal(await exists(sourcePath),false); assert.equal((await search({ term:'提交回包丢失.zip' })).total,1);
     });
     await t.test('manual filename records persist, search offline and never operate on files',
-      // 验证历史名称记录的持久化、离线搜索及文件操作隔离。
+      // 验证历史名称记录的持久化、离线搜索、删除及文件操作隔离。
       async () => {
         // 保存前记录实际目录和任务，确保添加记录不产生文件副作用。
         const categoryId=await cat(l1.id,'其他'),name='仅历史记录验证.zip';
@@ -655,7 +655,6 @@ async t => {
         // 拒绝所有文件操作，同时保持记录可搜索且不变成文件缺失。
         await assert.rejects(service.pathForAsset(a.id),/仅供搜索/);
         await assert.rejects(service.relocate(a.id,categoryId,name),/仅供搜索/);
-        await assert.rejects(service.delete(a.id),/仅供搜索/);
         await assert.rejects(service.edit(a.id,m()),/仅供搜索/);
         assert.equal((await service.asset(a.id)).state,'active');
         // 无效输入不消耗记录，不接受跨资料库分类或空文件名。
@@ -669,6 +668,11 @@ async t => {
         try {
           offlineRecord=await service.addRecord(l1.id,categoryId,'离线历史记录验证.zip');
           assert.equal((await search({ term:offlineRecord.fileName })).rows[0].id,offlineRecord.id);
+          assert.equal(await exists(l1.root),false);
+          // 资料库离线时仍能删除纯记录，不创建替代目录或文件任务。
+          const removable=await service.addRecord(l1.id,categoryId,'离线待删除记录.zip');
+          await service.delete(removable.id);
+          assert.equal((await search({ term:removable.fileName,includeDeleted:true })).total,0);
           assert.equal(await exists(l1.root),false);
         } finally {
           // 恢复测试资料库，避免影响后续文件导入验证。
@@ -692,8 +696,23 @@ async t => {
         assert.equal(imported.fileName,name); assert.notEqual(imported.id,a.id);
         assert.equal((await search({ term:name })).total,2);
         assert.equal(await fs.readFile(await service.pathForAsset(imported.id),'utf8'),'完整视频内容');
+        // 删除名称记录时保留同名真实文件，搜索缓存及记录数量同步减少。
+        const countBeforeDelete=(await storage.getStorageInfo()).totalRecords;
+        const tasksBeforeDelete=await storage.request({ operation:'tasks' });
+        await assert.rejects(storage.request({ operation:'deleteRecord',id:imported.id }),/只能直接删除/);
+        await service.delete(a.id);
+        assert.equal((await storage.getStorageInfo()).totalRecords,countBeforeDelete-1);
+        assert.deepEqual(await storage.request({ operation:'tasks' }),tasksBeforeDelete);
+        assert.equal((await search({ term:name })).rows[0].id,imported.id);
+        assert.equal((await search({ term:name,includeDeleted:true })).total,1);
+        assert.equal(await fs.readFile(await service.pathForAsset(imported.id),'utf8'),'完整视频内容');
+        await assert.rejects(service.asset(a.id),/记录不存在/);
+        // 重启及快照整理后仍保持删除结果，不恢复已删除记录。
+        await storage.close(); await storage.initialize(dataPath);
+        await assert.rejects(service.asset(a.id),/记录不存在/);
+        assert.equal((await search({ term:name,includeDeleted:true })).total,1);
         await service.delete(imported.id);
-        assert.equal((await search({ term:name })).rows[0].id,a.id);
+        assert.equal((await search({ term:name })).total,0);
       });
     await t.test('10,000 real files in one category: import conflict and direct lookup',async () => {
       const c = await service.addCategory(l1.id,'万文件'), folder = path.join(l1.root,'万文件')

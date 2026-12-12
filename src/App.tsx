@@ -35,7 +35,7 @@ const stateNames = {
   deleted: '已删除'
 };
 const sizeText = (n: number) => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
-// 展示资料搜索、纯名称记录及导入流程，区分文件归档和文件夹原地索引。
+// 展示资料搜索、纯名称记录的添加与删除及导入流程，区分文件归档和文件夹原地索引。
 export default function App() {
   // 准备搜索、详情及导入队列状态，供各页面共享。
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null),
@@ -946,6 +946,21 @@ export default function App() {
                         </p>
                         {selected.storageMode === 'record' && <p>记录时间：{selected.importedAt.slice(0, 10)}。此文件曾经出现过，未关联实际文件。</p>}
                       </div>
+                      {selected.storageMode === 'record' && (
+                        <button
+                          className="danger"
+                          disabled={busy}
+                          onClick={
+                            // 打开纯名称记录的删除确认，不触发文件操作。
+                            () => {
+                              // 用户确认后才从本地存储中移除记录。
+                              setDeleteConfirm(true);
+                            }
+                          }
+                        >
+                          删除记录
+                        </button>
+                      )}
                       {selected.storageMode !== 'record' && <>
                       <div className="row">
                         <button
@@ -1371,10 +1386,12 @@ export default function App() {
       {deleteConfirm && selected && (
         <div className="modal-backdrop">
           <section className="modal small">
-            <h2>{selected.storageMode === 'reference' ? '移除文件夹索引' : '移入系统回收站'}</h2>
+            <h2>{selected.storageMode === 'record' ? '删除记录' : selected.storageMode === 'reference' ? '移除文件夹索引' : '移入系统回收站'}</h2>
             <p>{selected.fileName}</p>
             <p>
-              {selected.storageMode === 'reference'
+              {selected.storageMode === 'record'
+                ? '仅删除这条本地名称记录，不操作任何实际文件或文件夹。删除后无法在搜索中找到该记录。'
+                : selected.storageMode === 'reference'
                 ? '仅移除搜索索引，原文件夹及内部文件保留在原位置。可通过“含已删除”查看资料记录。'
                 : '文件移入回收站后仍保留资料信息，可通过“含已删除”查看。'}
             </p>
@@ -1382,15 +1399,29 @@ export default function App() {
               <button
                 className="danger"
                 disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    await window.electronAPI.deleteAsset(selected.id);
-                    await detail(selected.id);
-                    setDeleteConfirm(false);
-                  })
+                onClick={
+                  // 确认删除后更新资料详情及搜索结果。
+                  () => {
+                    // 使用统一操作状态及错误展示，删除失败时保留确认窗口。
+                    void run(
+                      // 按资料类型删除并刷新或清除选中详情。
+                      async () => {
+                        // 业务层为纯记录只删除本地 JSONL 数据。
+                        await window.electronAPI.deleteAsset(selected.id);
+                        // 纯记录已经不存在，清除详情；文件资料继续显示保留的删除状态。
+                        if (selected.storageMode === 'record') {
+                          selectionVersion.current++;
+                          setSelected(null);
+                        } else {
+                          await detail(selected.id);
+                        }
+                        // 删除成功后关闭确认窗口，由统一流程刷新搜索结果。
+                        setDeleteConfirm(false);
+                      });
+                  }
                 }
               >
-                {selected.storageMode === 'reference' ? '确认移除索引' : '确认移入回收站'}
+                {selected.storageMode === 'record' ? '确认删除记录' : selected.storageMode === 'reference' ? '确认移除索引' : '确认移入回收站'}
               </button>
               <button
                 disabled={busy}

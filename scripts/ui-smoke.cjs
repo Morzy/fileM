@@ -12,7 +12,7 @@ if (!process.env.FILEM_UI_SMOKE_CHILD) {
 const { app,BrowserWindow,dialog,shell } = require('electron')
 let directory,exitCode=1,exitRequested=false
 function requestQuit() { if (!exitRequested) { exitRequested=true; app.quit() } }
-// 验证界面中的独立文件归档、文件夹原地索引及仅供搜索的手动记录流程。
+// 验证文件归档、文件夹原地索引，以及手动名称记录的添加、搜索和删除。
 async function main() {
   // 创建隔离的应用目录并记录打开、定位的实际路径。
   directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'filem-ui-')))
@@ -116,7 +116,8 @@ async function main() {
     await input('.modal input','界面历史文件记录.zip');await click('保存记录');
     await waitFor('!document.querySelector("#add-record-title") && document.querySelector("tbody tr")?.textContent.includes("界面历史文件记录.zip")');
     assert.equal(await execute('document.querySelector(".detail-heading")?.textContent.includes("仅记录 · 仅供搜索")'),true);
-    assert.equal(await execute('document.querySelectorAll(".detail-pane button").length'),0);
+    assert.equal(await execute('document.querySelectorAll(".detail-pane button").length'),1);
+    assert.equal(await execute('document.querySelector(".detail-pane button").textContent.trim()'),'删除记录');
     await execute('document.querySelector("tbody tr").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));document.querySelector("tbody tr").dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Enter"}));document.querySelector("tbody tr").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:300,clientY:250}));');
     assert.equal(await execute('!!document.querySelector(".context-menu")'),false);
     const recordResults=await execute('window.electronAPI.search({term:"界面历史文件记录.zip"})');
@@ -128,6 +129,15 @@ async function main() {
         // 实际文件不存在才符合记录行为。
         return undefined;
       }),undefined);
+    // 取消删除保留记录，确认删除后搜索结果及详情均清空。
+    await click('删除记录');await waitFor('document.querySelector(".modal h2")?.textContent === "删除记录"');
+    assert.equal(await execute('document.querySelector(".modal").textContent.includes("不操作任何实际文件或文件夹")'),true);
+    await click('取消');await waitFor('!document.querySelector(".modal")');
+    assert.equal((await execute('window.electronAPI.search({term:"界面历史文件记录.zip"})')).total,1);
+    await click('删除记录');await click('确认删除记录');
+    await waitFor('!document.querySelector(".modal") && !document.querySelector(".detail-heading") && document.querySelectorAll("tbody tr").length === 0');
+    assert.equal((await execute('window.electronAPI.search({term:"界面历史文件记录.zip",includeDeleted:true})')).total,0);
+    assert.equal(opened.length,beforeOpened);assert.equal(located.length,beforeLocated);
     const image=await window.webContents.capturePage();const screenshot=path.join(os.tmpdir(),'filem-ui-smoke.png');await fs.writeFile(screenshot,image.toPNG());process.stdout.write('UI screenshot: '+screenshot+'\n')
     assert.deepEqual(errors,[])
     process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, in-place folder indexing, nested-file search/open/locate, explicit index refresh, regex controls, per-folder image-index toggles and search-only filename records\n')

@@ -498,6 +498,17 @@ export class StorageEngine {
           await this.persist([{ type: 'asset', id: a.id, data: a }], counters);
           return this.asset(a.id);
         }
+      case 'deleteRecord':
+        {
+          // 只允许删除纯名称记录，防止误删实际文件资料的管理信息。
+          positiveId(r.id);
+          const a = this.store.get<StoredAsset>('asset', r.id);
+          if (!a) {throw new Error('记录不存在或已删除');}
+          if (a.storageMode !== 'record') {throw new Error('只能直接删除纯名称记录');}
+          // 原子移除本地记录和搜索缓存，不创建文件任务，也不访问资料库目录。
+          await this.persist([{ type: 'asset', id: a.id, delete: true }]);
+          return;
+        }
       case 'asset':
         return this.asset(r.id);
       case 'assetByPath':

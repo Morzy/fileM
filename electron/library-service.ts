@@ -969,16 +969,19 @@ export class LibraryService {
     await this.finish(task);
   }
 
-  // 移除文件夹索引或将归档文件移入回收站，纯名称记录不支持文件删除。
+  // 删除纯名称记录、移除文件夹索引或将归档文件移入系统回收站。
   async delete(id: number): Promise<void> {
     // 删除与其他文件操作互斥，避免删除正在更新的资料。
     return this.exclusive(
-      // 根据存储模式选择仅移除索引或删除实际归档文件。
+      // 根据存储模式删除本地记录、移除索引或删除实际归档文件。
       async () => {
         // 原地索引允许源盘离线时移除，绝不调用回收站或删除源目录。
         const a = await this.asset(id);
-        // 纯记录没有实际文件，不能进入回收站或索引删除任务。
-        if (a.storageMode === 'record') {throw new Error('纯记录仅供搜索，不支持文件操作');}
+        // 纯记录仅从本地存储移除，即使资料库离线也不进入任何文件操作流程。
+        if (a.storageMode === 'record') {
+          await dataStore.request({ operation: 'deleteRecord', id: a.id });
+          return;
+        }
         if (a.state === 'deleted') {throw new Error('资料项已删除');}
         if (a.kind === 'directory' && a.storageMode !== 'reference') {throw new Error('文件夹仅支持原地索引');}
         if (a.storageMode === 'reference') {
