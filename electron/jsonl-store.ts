@@ -209,13 +209,16 @@ export class JsonlStore {
     }
   }
 
+  // 载入快照并重放事务日志，恢复完整记录后移除未完成的日志尾部。
   async load(): Promise<void> {
+    // 初始化目录并取得独占锁，防止恢复期间有其他实例写入日志。
     if (this.journal || this.closed) {throw new Error('JSONL 存储已初始化或关闭');}
     await fs.mkdir(path.dirname(this.dataPath), {
       recursive: true
     });
     await this.acquireLock();
     try {
+      // 检查已有快照，缺失时只有空日志才允许建立新的空存储。
       let exists = true;
       try {
         await fs.stat(this.dataPath);
@@ -231,6 +234,7 @@ export class JsonlStore {
         await this.writeSnapshot();
       }
       let header: Header | undefined;
+      // 逐行验证快照头及资料记录，拒绝损坏或重复的记录。
       await lines(this.dataPath, (text, line) => {
         if (!text.trim()) {return;}
         try {
@@ -253,8 +257,10 @@ export class JsonlStore {
         }
       }, true);
       if (!header) {throw new Error('JSONL 快照为空或缺少头记录');}
+      // 长期句柄只负责追加事务，截断日志使用另行打开的读写句柄。
       this.journal = await fs.open(this.journalPath, 'a+', 0o600);
       let journalSequence: number | undefined;
+      // 验证事务校验和及序号，只重放快照之后已完整落盘的事务。
       const result = await lines(this.journalPath, (text, line) => {
         try {
           const tx: unknown = JSON.parse(text);
@@ -277,10 +283,11 @@ export class JsonlStore {
         }
       }, false);
       if (result.tailBytes) {
-        await this.journal.truncate(result.completeBytes);
-        await this.journal.sync();
+        // 保留已校验的完整事务，只清理崩溃留下的不完整尾部。
+        await this.truncateJournal(result.completeBytes);
       }
     } catch (e) {
+      // 恢复失败时关闭日志并释放本实例的锁，保留原数据供再次检查。
       await this.journal?.close();
       this.journal = undefined;
       await this.releaseLock();
@@ -374,13 +381,32 @@ export class JsonlStore {
     }
   }
 
+  // 使用可截断的读写句柄调整日志长度，兼容 Windows 的追加句柄权限限制。
+  private async truncateJournal(length: number): Promise<void> {
+    // r+ 不会在打开时清空日志，且具备 Windows ftruncate 所需的写入权限。
+    const handle = await fs.open(this.journalPath, 'r+');
+    try {
+      // 截断完成后同步磁盘，确保重启时不会重放已整理或未完成的日志。
+      await handle.truncate(length);
+      await handle.sync();
+    } finally {
+      // 截断或同步失败也必须关闭临时句柄，避免占用日志文件。
+      await handle.close();
+    }
+  }
+
+  // 先持久化完整快照，再清空事务日志，失败时保留可恢复的数据。
   async compact(): Promise<void> {
-    return this.serialize(async () => {
-      this.assertHealthy();
-      await this.writeSnapshot();
-      await this.journal!.truncate(0);
-      await this.journal!.sync();
-    });
+    // 与事务提交串行执行，防止清空尚未写入快照的新事务。
+    return this.serialize(
+      // 按快照替换、日志截断的顺序完成一次整理。
+      async () => {
+        // 验证存储可写，完整快照落盘后才允许清理日志。
+        this.assertHealthy();
+        await this.writeSnapshot();
+        // 不使用追加句柄截断，避免 Windows 返回 EPERM ftruncate。
+        await this.truncateJournal(0);
+      });
   }
 
   async close(compact = true): Promise<void> {

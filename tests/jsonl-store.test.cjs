@@ -78,6 +78,59 @@ test('snapshot rename failure leaves the durable journal available for recovery'
     fs.rename=original; store=new JsonlStore(file); await store.load(); assert.equal(store.values('library').length,1)
   } finally { fs.rename=original; await store.close(false); await fs.rm(directory,{ recursive:true,force:true }) }
 })
+test('Windows append handles cannot truncate; compaction and tail recovery still preserve later appends',
+  // 模拟 Windows 追加句柄的截断权限限制，验证整理和崩溃恢复均保留完整事务。
+  async () => {
+    // 使用隔离日志，并只对追加模式句柄模拟系统的 EPERM 错误。
+    const { directory,file }=await fixture(),original=fs.open;
+    let store=new JsonlStore(file),denied=0;
+    // 保持真实文件读写，仅限制追加句柄的截断方法。
+    fs.open=async (...args) => {
+      // 非日志文件及普通读写句柄继续使用真实文件系统。
+      const handle=await original(...args);
+      if (args[0]!==store.journalPath || args[1]!=='a+') return handle;
+      return new Proxy(handle,{
+        // 模拟追加句柄缺少修改文件长度的权限，其余方法保持原行为。
+        get(target,key) {
+          // Windows 的追加句柄截断应返回用户遇到的系统错误。
+          if (key==='truncate') return (
+            // 拒绝使用追加句柄清空或裁剪日志。
+            async () => {
+              // 记录错误调用，防止整理或恢复静默跳过截断。
+              denied++;
+              throw Object.assign(new Error('operation not permitted, ftruncate'),{ code:'EPERM',syscall:'ftruncate' });
+            }
+          );
+          // 将真实文件句柄方法绑定到原实例，保留追加和关闭行为。
+          const value=Reflect.get(target,key,target);
+          return typeof value==='function' ? value.bind(target) : value;
+        }
+      });
+    };
+    try {
+      // 整理必须清空日志，后续追加仍从文件末尾写入且不会产生空洞。
+      await store.load(); await store.commit([library(1)],{ ...store.counters,library:1 });
+      await store.compact(); assert.equal(await fs.readFile(store.journalPath,'utf8'),'');
+      await store.commit([library(2)],{ ...store.counters,library:2 });
+      const journal=await fs.readFile(store.journalPath,'utf8');
+      assert.equal(JSON.parse(journal.trim()).sequence,2);
+      await store.close(false);
+      // 重启时只裁掉不完整的尾部，保留快照和第二条完整事务。
+      await fs.appendFile(store.journalPath,'{"sequence":3,"changes":');
+      store=new JsonlStore(file); await store.load();
+      assert.equal(await fs.readFile(store.journalPath,'utf8'),journal);
+      assert.equal(store.sequence,2); assert.equal(store.values('library').length,2);
+      // 尾部恢复后继续追加并再次整理，重启验证所有记录均可恢复。
+      await store.commit([library(3)],{ ...store.counters,library:3 }); await store.compact();
+      assert.equal(await fs.readFile(store.journalPath,'utf8'),'');
+      await store.close(false); store=new JsonlStore(file); await store.load();
+      assert.equal(store.sequence,3); assert.equal(store.values('library').length,3);
+      assert.equal(denied,0);
+    } finally {
+      // 恢复文件系统方法并释放测试存储，避免影响其他测试。
+      fs.open=original; await store.close(false); await fs.rm(directory,{ recursive:true,force:true });
+    }
+  });
 test('concurrent writers are rejected; locks from crashed processes are recovered',async () => {
   const { directory,file }=await fixture(); let store=new JsonlStore(file)
   try {
