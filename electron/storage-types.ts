@@ -35,8 +35,8 @@ export interface ImportOptions {
   skipImageIndex?: boolean;
 }
 export interface Asset extends Metadata {
-  // reference 表示文件夹原地索引；普通文件使用资料库归档路径。
-  storageMode?: 'managed' | 'reference';
+  // record 仅保存文件名供搜索；reference 表示文件夹原地索引。
+  storageMode?: 'managed' | 'reference' | 'record';
   skipImageIndex?: boolean;
   kind: AssetKind;
   id: number;
@@ -55,7 +55,7 @@ export interface Asset extends Metadata {
   state: AssetState;
 }
 export interface AssetInput extends Metadata {
-  storageMode?: 'managed' | 'reference';
+  storageMode?: 'managed' | 'reference' | 'record';
   skipImageIndex?: boolean;
   kind: AssetKind;
   libraryId: number;
@@ -167,6 +167,11 @@ export type StorageCommand = {
   operation: 'addCategory';
   libraryId: number;
   name: string;
+} | {
+  operation: 'addRecord';
+  libraryId: number;
+  categoryId: number;
+  fileName: string;
 } | {
   operation: 'asset';
   id: number;

@@ -4,6 +4,7 @@ import { JsonlStore, type RecordChange, type RecordType, type Counters } from '.
 import { metadata, filename, positiveId, object } from './validation';
 import { isImageFile } from './index-policy';
 import { getWorkerPath } from './storage-path';
+import { emptyMetadata } from './storage-types';
 import type { Asset, AssetInput, Category, DirectoryEntry, FileTask, IndexedFile, IndexedFilePage, LegacyRecord, Library, SearchHit, SearchPage, SearchQuery, StorageCommand, StorageInfo } from './storage-types';
 type StoredAsset = AssetInput & {
   id: number;
@@ -55,7 +56,7 @@ export class StorageEngine {
     return this.store.values<T>(type);
   }
 
-  // 验证资料元信息及存储模式，原地索引必须指向绝对路径的文件夹。
+  // 验证资料元信息及存储模式，纯记录不关联路径，原地索引必须指向文件夹。
   private checkAsset(a: StoredAsset): void {
     // 校验资料标识与元信息，避免无效记录写入日志。
     positiveId(a.id);
@@ -64,7 +65,7 @@ export class StorageEngine {
     metadata(a);
     // 普通文件使用归档路径，文件夹只能使用原地索引路径。
     if (a.kind === 'directory' && a.storageMode !== 'reference') {throw new Error('文件夹仅支持原地索引');}
-    if (a.storageMode !== undefined && !['managed', 'reference'].includes(a.storageMode)) {throw new Error('资料存储模式无效');}
+    if (a.storageMode !== undefined && !['managed', 'reference', 'record'].includes(a.storageMode)) {throw new Error('资料存储模式无效');}
     if (a.storageMode === 'reference' && (a.kind !== 'directory' || typeof a.sourcePath !== 'string' || !path.isAbsolute(a.sourcePath) || a.sourcePath.includes('\0'))) {throw new Error('原地索引必须使用文件夹绝对路径');}
     if (a.skipImageIndex !== undefined && typeof a.skipImageIndex !== 'boolean') {throw new Error('图片索引选项无效');}
     if (a.kind !== 'directory' && a.skipImageIndex) {throw new Error('图片索引选项仅适用于文件夹');}
@@ -72,14 +73,19 @@ export class StorageEngine {
     // 原地索引的分类路径用于逻辑组织，仍需符合所属资料库的分类规则。
     const category = this.store.get<Category>('category', a.categoryId);
     if (!this.store.get<Library>('library', a.libraryId) || !category || category.libraryId !== a.libraryId) {throw new Error('分类不属于所属资料库');}
-    if (a.relativePath !== category.name + '/' + filename(a.fileName) || typeof a.originalName !== 'string' || typeof a.sourcePath !== 'string') {throw new Error('资产路径格式错误');}
+    // 纯记录不能伪造实际路径、文件容量或文件状态。
+    if (a.storageMode === 'record' && (a.kind !== 'file' || a.relativePath !== '' || a.sourcePath !== '' || a.size !== 0 || a.state !== 'active')) {throw new Error('纯记录只能保存文件名供搜索');}
+    filename(a.fileName);
+    if ((a.storageMode !== 'record' && a.relativePath !== category.name + '/' + a.fileName) || typeof a.originalName !== 'string' || typeof a.sourcePath !== 'string') {throw new Error('资产路径格式错误');}
     if (!Number.isFinite(Date.parse(a.importedAt)) || !Number.isFinite(Date.parse(a.modifiedAt))) {throw new Error('资产时间无效');}
   }
 
-  // 校验普通文件任务及原地索引任务，拒绝任何文件夹搬运任务。
+  // 校验文件及原地索引任务，拒绝纯名称记录操作和任何文件夹搬运任务。
   private checkTask(task: FileTask): void {
     // 检查任务格式和所属资料库，确保后续记录提交有效。
     if (typeof task.id !== 'string' || !['import', 'rename', 'move', 'delete'].includes(task.kind) || !stages.has(task.stage) || !object(task.asset) || typeof task.source !== 'string' || typeof task.target !== 'string') {throw new Error('文件任务格式错误');}
+    // 纯记录不能创建搬运、删除或其他文件任务。
+    if (task.asset.storageMode === 'record') {throw new Error('纯记录仅供搜索，不支持文件操作');}
     // 文件夹任务只更新索引记录，实际源路径与目标路径必须相同。
     if (task.asset.kind === 'directory' && (task.asset.storageMode !== 'reference' || task.source !== task.target)) {throw new Error('文件夹仅支持原地索引，不能搬运');}
     positiveId(task.libraryId);
@@ -105,12 +111,12 @@ export class StorageEngine {
       if (!this.store.get('library', c.libraryId) || categoryKeys.has(key)) {throw new Error('分类记录无效或重复');}
       categoryKeys.add(key);
     }
-    // 活跃资料项的逻辑路径必须唯一。
+    // 有实际文件的活跃资料路径必须唯一，纯名称记录不占用路径。
     const paths = new Set<string>();
     for (const a of this.rows<StoredAsset>('asset')) {
       this.checkAsset(a);
       const key = this.assetPath(a.libraryId, a.relativePath);
-      if (a.state !== 'deleted') {
+      if (a.state !== 'deleted' && a.storageMode !== 'record') {
         if (paths.has(key)) {throw new Error('资产路径重复');}
         paths.add(key);
       }
@@ -139,8 +145,10 @@ export class StorageEngine {
     };
   }
 
-  // 为资料建立搜索字段，原地索引包含真实源目录而非虚构的归档位置。
+  // 为资料建立搜索字段，纯记录只索引名称，原地索引包含真实源目录。
   private parentFields(a: StoredAsset): Fields {
+    // 历史文件名记录没有实际位置，只将名称加入搜索索引。
+    if (a.storageMode === 'record') {return this.fields([a.fileName]);}
     // 根据存储方式生成可搜索的实际路径。
     const l = this.store.get<Library>('library', a.libraryId)!;
     const actualPath = a.storageMode === 'reference' ? a.sourcePath : path.join(l.root, ...a.relativePath.split('/'));
@@ -166,10 +174,10 @@ export class StorageEngine {
     this.filesByAsset.clear();
     this.assetPaths.clear();
     this.order = null;
-    // 重建资料的搜索文本和可用路径。
+    // 重建资料搜索文本，纯名称记录不加入实际文件路径索引。
     for (const a of this.rows<StoredAsset>('asset')) {
       this.assetFields.set(a.id, this.parentFields(a));
-      if (a.state !== 'deleted') {this.assetPaths.set(this.assetPath(a.libraryId, a.relativePath), a.id);}
+      if (a.state !== 'deleted' && a.storageMode !== 'record') {this.assetPaths.set(this.assetPath(a.libraryId, a.relativePath), a.id);}
     }
     // 按资料 ID 组织内部文件，供搜索与分页共用。
     for (const f of this.rows<IndexedFile>('file')) {
@@ -197,19 +205,19 @@ export class StorageEngine {
     }
     // 持久化成功后才改变缓存，提交失败时保留旧搜索结果。
     await this.store.commit(changes, counters);
-    for (const a of oldAssets.values()) {if (a.state !== 'deleted') {this.assetPaths.delete(this.assetPath(a.libraryId, a.relativePath));}}
+    for (const a of oldAssets.values()) {if (a.state !== 'deleted' && a.storageMode !== 'record') {this.assetPaths.delete(this.assetPath(a.libraryId, a.relativePath));}}
     for (const f of oldFiles.values()) {
       this.fileFields.delete(f.id);
       this.filesByAsset.get(f.assetId)?.delete(f.relativePath);
     }
-    // 根据提交后的资料和文件记录重新生成缓存。
+    // 根据提交后的资料和文件记录重新生成缓存，纯名称记录只参与搜索。
     for (const c of changes) {
       if (c.type === 'asset') {
         this.order = null;
         const a = this.store.get<StoredAsset>('asset', c.id);
         if (a) {
           this.assetFields.set(a.id, this.parentFields(a));
-          if (a.state !== 'deleted') {this.assetPaths.set(this.assetPath(a.libraryId, a.relativePath), a.id);}
+          if (a.state !== 'deleted' && a.storageMode !== 'record') {this.assetPaths.set(this.assetPath(a.libraryId, a.relativePath), a.id);}
           for (const file of this.filesByAsset.get(a.id)?.values() || []) {this.fileFields.set(file.id, this.childFields(file));}
         } else {this.assetFields.delete(Number(c.id));}
       }
@@ -473,6 +481,23 @@ export class StorageEngine {
           }], counters);
           return c;
         }
+      case 'addRecord':
+        {
+          // 校验名称及归属，只准备记录信息，不访问任何资料文件或目录。
+          positiveId(r.libraryId);
+          positiveId(r.categoryId);
+          if (typeof r.fileName !== 'string') {throw new Error('文件名必须是文本');}
+          const name = filename(r.fileName.trim()), now = new Date().toISOString();
+          const a: StoredAsset = {
+            ...emptyMetadata(), id: ++counters.asset, storageMode: 'record', kind: 'file',
+            libraryId: r.libraryId, categoryId: r.categoryId, fileName: name, originalName: name,
+            relativePath: '', sourcePath: '', size: 0, state: 'active', importedAt: now, modifiedAt: now
+          };
+          this.checkAsset(a);
+          // 独立提交 JSONL 事务并更新搜索缓存，不创建文件任务，也不占用归档路径。
+          await this.persist([{ type: 'asset', id: a.id, data: a }], counters);
+          return this.asset(a.id);
+        }
       case 'asset':
         return this.asset(r.id);
       case 'assetByPath':
@@ -532,6 +557,8 @@ export class StorageEngine {
         {
           const a = this.store.get<StoredAsset>('asset', r.id);
           if (!a) {throw new Error('资产不存在');}
+          // 历史名称记录只供搜索，不支持修改资料元信息。
+          if (a.storageMode === 'record') {throw new Error('纯记录仅供搜索，不支持修改信息');}
           const updated = {
             ...a,
             ...metadata(r.metadata)

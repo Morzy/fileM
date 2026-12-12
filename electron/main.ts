@@ -209,6 +209,12 @@ function registerAssetHandlers(): void {
       return dataStore.request({ operation: 'search', query });
     });
   // 资料信息读写统一经过业务层或存储层。
+  handle('asset:add-record',
+    // 保存当前资料库中的历史文件名记录。
+    (libraryId, categoryId, fileName) => {
+      // 由业务层串行提交记录，并由存储层校验输入及归属。
+      return service.addRecord(libraryId, categoryId, fileName);
+    });
   handle('asset:companies',
     // 获取公司筛选列表。
     () => {

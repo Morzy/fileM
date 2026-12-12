@@ -17,6 +17,7 @@ export interface ElectronAPI {
   search(query: SearchQuery): Promise<SearchPage>;
   companies(): Promise<string[]>;
   asset(id: number): Promise<Asset>;
+  addRecord(libraryId: number, categoryId: number, fileName: string): Promise<Asset>;
   editAsset(id: number, metadata: Metadata): Promise<Asset>;
   relocate(taskId: string, id: number, categoryId: number, fileName: string): Promise<Asset>;
   deleteAsset(id: number): Promise<void>;

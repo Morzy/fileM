@@ -12,7 +12,7 @@ if (!process.env.FILEM_UI_SMOKE_CHILD) {
 const { app,BrowserWindow,dialog,shell } = require('electron')
 let directory,exitCode=1,exitRequested=false
 function requestQuit() { if (!exitRequested) { exitRequested=true; app.quit() } }
-// 验证界面中的独立文件归档和文件夹原地索引流程。
+// 验证界面中的独立文件归档、文件夹原地索引及仅供搜索的手动记录流程。
 async function main() {
   // 创建隔离的应用目录并记录打开、定位的实际路径。
   directory=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'filem-ui-')))
@@ -109,9 +109,28 @@ async function main() {
     await fs.writeFile(path.join(folderTarget,'附件','列表中新增文件.txt'),'new list entry');
     await execute('Array.from(document.querySelectorAll(".indexed-files-panel button")).find(b => b.textContent === "重新扫描").click()');
     await waitFor('Array.from(document.querySelectorAll(".indexed-file-row strong")).some(e => e.textContent === "列表中新增文件.txt")');await click('关闭');
+    // 验证添加记录不打开文件选择器，并在搜索详情中隐藏全部文件操作。
+    const beforeOpened=opened.length,beforeLocated=located.length;
+    await click('添加记录');await waitFor('document.querySelector("#add-record-title")?.textContent === "添加记录"');
+    assert.equal(await execute('Array.from(document.querySelectorAll(".modal button")).find(b => b.textContent.trim() === "保存记录").disabled'),true);
+    await input('.modal input','界面历史文件记录.zip');await click('保存记录');
+    await waitFor('!document.querySelector("#add-record-title") && document.querySelector("tbody tr")?.textContent.includes("界面历史文件记录.zip")');
+    assert.equal(await execute('document.querySelector(".detail-heading")?.textContent.includes("仅记录 · 仅供搜索")'),true);
+    assert.equal(await execute('document.querySelectorAll(".detail-pane button").length'),0);
+    await execute('document.querySelector("tbody tr").dispatchEvent(new MouseEvent("dblclick",{bubbles:true}));document.querySelector("tbody tr").dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,key:"Enter"}));document.querySelector("tbody tr").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,clientX:300,clientY:250}));');
+    assert.equal(await execute('!!document.querySelector(".context-menu")'),false);
+    const recordResults=await execute('window.electronAPI.search({term:"界面历史文件记录.zip"})');
+    assert.equal(recordResults.total,1);assert.equal(recordResults.rows[0].storageMode,'record');assert.equal(recordResults.rows[0].sourcePath,'');
+    assert.equal(opened.length,beforeOpened);assert.equal(located.length,beforeLocated);
+    assert.equal(await fs.stat(path.join(root2,'其他','界面历史文件记录.zip')).catch(
+      // 纯记录不应在资料库中创建对应文件。
+      () => {
+        // 实际文件不存在才符合记录行为。
+        return undefined;
+      }),undefined);
     const image=await window.webContents.capturePage();const screenshot=path.join(os.tmpdir(),'filem-ui-smoke.png');await fs.writeFile(screenshot,image.toPNG());process.stdout.write('UI screenshot: '+screenshot+'\n')
     assert.deepEqual(errors,[])
-    process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, in-place folder indexing, nested-file search/open/locate explicit index refresh regex controls and per-folder image-index toggles\n')
+    process.stdout.write('UI smoke passed: create, import, double click, context menu, cross-library/company search, metadata save, invalid JSON preservation, in-place folder indexing, nested-file search/open/locate, explicit index refresh, regex controls, per-folder image-index toggles and search-only filename records\n')
     exitCode=0
   // 无论断言是否成功，都关闭测试窗口并清理超时计时器。
   } finally { clearTimeout(timeout); if (window && !window.isDestroyed()) window.destroy(); requestQuit() }

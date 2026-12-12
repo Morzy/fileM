@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import MetadataEditor, { makeDraft, readDraft, type Draft } from './components/MetadataEditor';
 import IndexedFilesPanel from './components/IndexedFilesPanel';
 import ScanProgress from './components/ScanProgress';
+import AddRecordDialog from './components/AddRecordDialog';
 import SettingsPage from './pages/SettingsPage';
 import type { AppSnapshot, Asset, Category, FileTask, LegacyRecord, PreparedImport, SearchPage, SearchHit, IndexedFile } from './types/ipc';
 type Page = 'library' | 'legacy' | 'settings';
@@ -34,7 +35,7 @@ const stateNames = {
   deleted: '已删除'
 };
 const sizeText = (n: number) => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GB' : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MB' : n >= 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B';
-// 展示资料搜索与导入流程，区分文件移动归档和文件夹原地索引。
+// 展示资料搜索、纯名称记录及导入流程，区分文件归档和文件夹原地索引。
 export default function App() {
   // 准备搜索、详情及导入队列状态，供各页面共享。
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null),
@@ -77,6 +78,7 @@ export default function App() {
     [categoryOpen, setCategoryOpen] = useState(false),
     [categoryName, setCategoryName] = useState(''),
     [newCategoryLibrary, setNewCategoryLibrary] = useState(0);
+  const [recordOpen, setRecordOpen] = useState(false);
   const [context, setContext] = useState<{
       x: number;
       y: number;
@@ -373,6 +375,50 @@ export default function App() {
   const categoriesFor = (id: number): Category[] =>
     snapshot?.categories.filter((c) => c.libraryId === id) || [];
 
+  // 打开当前资料库的文件名记录表单。
+  function startRecord() {
+    // 已登记的资料库即可保存记录，不依赖实际目录在线。
+    if (currentLibrary && !busy) {setRecordOpen(true);}
+  }
+
+  // 关闭手动记录表单，清除本次表单输入。
+  function closeRecord() {
+    // 卸载表单后下次添加将使用空白名称。
+    setRecordOpen(false);
+  }
+
+  // 保存历史文件名并展示对应搜索结果，便于确认记录已写入。
+  async function saveRecord(categoryId: number, name: string) {
+    // 保存期间锁定其他操作，确保记录归属不会被切换。
+    if (!currentLibrary || busy) {throw new Error('请先选择资料库并等待当前操作完成');}
+    setWorking(true);
+    setError('');
+    try {
+      // 直接提交名称，不进入导入队列或访问文件路径。
+      const record = await window.electronAPI.addRecord(currentLibrary.id, categoryId, name);
+      // 清除旧筛选并展示新记录，避免保存后被现有公司或分类条件隐藏。
+      setPage('library');
+      setScope(String(record.libraryId));
+      setTerm(record.fileName);
+      setCategory('');
+      setCompany('');
+      setRegex(false);
+      setOffset(0);
+      select(record);
+      // 更新搜索结果与本地记录数量。
+      setRevision(
+        // 触发搜索重新读取已保存的名称。
+        (value) => {
+          // 递增版本以刷新相同搜索词的结果。
+          return value + 1;
+        });
+      await refresh();
+    } finally {
+      // 保存失败由表单显示错误，同时解锁界面。
+      setWorking(false);
+    }
+  }
+
   async function open(a: Asset, locate = false) {
     try {
       await (locate ? window.electronAPI.locateAsset(a.id) : window.electronAPI.openAsset(a.id));
@@ -591,6 +637,12 @@ export default function App() {
             >
               导入文件夹
             </button>
+            <button
+              disabled={busy || !currentLibrary || !snapshot?.storage.ready || !!snapshot.error}
+              onClick={startRecord}
+            >
+              添加记录
+            </button>
           </div>
         </header>
         {error && (
@@ -757,19 +809,35 @@ export default function App() {
                               </td>
                             </tr>
                           ))
-                        : results.rows.map((a) => (
+                        : results.rows.map(
+                          // 展示搜索资料，纯记录只支持查看名称与归属。
+                          (a) => {
+                            // 按存储方式隐藏实际文件行为。
+                            return (
                             <tr
                               key={a.id}
                               tabIndex={0}
                               className={selected?.id === a.id ? 'selected' : ''}
                               onClick={() => select(a)}
-                              onDoubleClick={() => void open(a)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' && e.target === e.currentTarget) {void open(a);}
+                              onDoubleClick={
+                                // 双击只打开关联实际文件的资料。
+                                () => {
+                                  // 纯记录保持在搜索详情中，不请求文件路径。
+                                  if (a.storageMode !== 'record') {void open(a);}
+                                }}
+                              onKeyDown={
+                                // 回车只对关联文件的资料触发打开。
+                                (e) => {
+                                // 排除纯记录及行内控件产生的回车事件。
+                                if (a.storageMode !== 'record' && e.key === 'Enter' && e.target === e.currentTarget) {void open(a);}
                               }}
-                              onContextMenu={(e) => {
+                              onContextMenu={
+                                // 文件资料提供右键操作，纯记录仅展示搜索详情。
+                                (e) => {
+                                // 阻止默认菜单，并排除纯记录的文件操作入口。
                                 e.preventDefault();
                                 select(a);
+                                if (a.storageMode === 'record') {setContext(null); return;}
                                 setContext({
                                   x: Math.min(e.clientX, window.innerWidth - 220),
                                   y: Math.min(e.clientY, window.innerHeight - 310),
@@ -780,7 +848,7 @@ export default function App() {
                               <td>
                                 <strong>{a.title || a.fileName}</strong>
                                 <small>
-                                  {a.kind === 'directory' ? '文件夹 · ' : ''}
+                                  {a.storageMode === 'record' ? '仅记录 · ' : a.kind === 'directory' ? '文件夹 · ' : ''}
                                   {a.fileName}
                                 </small>
                                 {!!a.matchedFileCount && (
@@ -816,13 +884,14 @@ export default function App() {
                               </td>
                               <td>{a.company || '—'}</td>
                               <td>
-                                {sizeText(a.size)}
+                                {a.storageMode === 'record' ? '—' : sizeText(a.size)}
                                 <small className={a.state === 'active' ? '' : 'warning'}>
-                                  {stateNames[a.state]}
+                                  {a.storageMode === 'record' ? '仅供搜索' : stateNames[a.state]}
                                 </small>
                               </td>
                             </tr>
-                          ))}
+                          );
+                          })}
                     </tbody>
                   </table>
                   {!loading && !total && (
@@ -863,19 +932,21 @@ export default function App() {
                         </small>
                         <h2>{selected.title || selected.fileName}</h2>
                         <code>
-                          {selected.storageMode === 'reference'
+                          {selected.storageMode === 'record' ? selected.fileName : selected.storageMode === 'reference'
                             ? selected.sourcePath
                             : selected.relativePath}
                         </code>
                         <p>
-                          {selected.storageMode === 'reference'
+                          {selected.storageMode === 'record' ? '仅记录 · 仅供搜索' : <>{selected.storageMode === 'reference'
                             ? '文件夹原地索引 · '
                             : selected.kind === 'directory'
                               ? '文件夹 · '
                               : ''}
-                          {sizeText(selected.size)} · {stateNames[selected.state]}
+                          {sizeText(selected.size)} · {stateNames[selected.state]}</>}
                         </p>
+                        {selected.storageMode === 'record' && <p>记录时间：{selected.importedAt.slice(0, 10)}。此文件曾经出现过，未关联实际文件。</p>}
                       </div>
+                      {selected.storageMode !== 'record' && <>
                       <div className="row">
                         <button
                           disabled={busy || selected.state === 'deleted'}
@@ -1051,6 +1122,7 @@ export default function App() {
                           {selected.storageMode === 'reference' ? '移除索引' : '移入回收站'}
                         </button>
                       </div>
+                      </>}
                     </>
                   ) : (
                     <div className="empty compact">
@@ -1121,7 +1193,7 @@ export default function App() {
           <span>{currentLibrary?.name || '请先建立资料库'}</span>
         </div>
       )}
-      {context && (
+      {context && context.asset.storageMode !== 'record' && (
         <div
           className="context-backdrop"
           onClick={() => setContext(null)}
@@ -1202,6 +1274,7 @@ export default function App() {
           onClose={() => setFilesPanel(null)}
         />
       )}
+      {recordOpen && currentLibrary && <AddRecordDialog library={currentLibrary} categories={categoriesFor(currentLibrary.id)} busy={busy} onSave={saveRecord} onClose={closeRecord} />}
       {createOpen && (
         <div className="modal-backdrop">
           <section className="modal small">

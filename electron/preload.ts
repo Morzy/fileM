@@ -20,6 +20,11 @@ const api: ElectronAPI = {
   search: query => ipcRenderer.invoke('asset:search', query),
   companies: () => ipcRenderer.invoke('asset:companies'),
   asset: id => ipcRenderer.invoke('asset:detail', id),
+  // 将历史文件名提交到主进程，保存为仅供搜索的本地记录。
+  addRecord: (libraryId, categoryId, fileName) => {
+    // 不调用文件选择器，直接传递记录归属和名称。
+    return ipcRenderer.invoke('asset:add-record', libraryId, categoryId, fileName);
+  },
   editAsset: (id, metadata) => ipcRenderer.invoke('asset:edit', id, metadata),
   relocate: (taskId, id, categoryId, name) => ipcRenderer.invoke('asset:relocate', taskId, id, categoryId, name),
   deleteAsset: id => ipcRenderer.invoke('asset:delete', id),

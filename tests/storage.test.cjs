@@ -631,6 +631,70 @@ async t => {
       try { await assert.rejects(service.importFile(l1.id,sourcePath,await cat(l1.id,'其他'),m()),/回包丢失/); } finally { storage.request=original; fs.rename=originalRename; }
       assert.ok(await exists(sourcePath)); const hit=await search({ term:'提交回包丢失.zip' }); assert.equal(hit.total,1); assert.equal(hit.rows[0].state,'pending-cleanup'); assert.ok(await exists(await service.pathForAsset(hit.rows[0].id))); await service.recover(); assert.equal(await exists(sourcePath),false); assert.equal((await search({ term:'提交回包丢失.zip' })).total,1);
     });
+    await t.test('manual filename records persist, search offline and never operate on files',
+      // 验证历史名称记录的持久化、离线搜索及文件操作隔离。
+      async () => {
+        // 保存前记录实际目录和任务，确保添加记录不产生文件副作用。
+        const categoryId=await cat(l1.id,'其他'),name='仅历史记录验证.zip';
+        const beforeFiles=await fs.readdir(path.join(l1.root,'其他'));
+        const beforeTasks=await storage.request({ operation:'tasks' });
+        const beforeCount=(await storage.getStorageInfo()).totalRecords;
+        const a=await service.addRecord(l1.id,categoryId,'  '+name+'  ');
+        assert.equal(a.storageMode,'record'); assert.equal(a.fileName,name);
+        assert.equal(a.sourcePath,''); assert.equal(a.relativePath,''); assert.equal(a.state,'active');
+        assert.deepEqual(await fs.readdir(path.join(l1.root,'其他')),beforeFiles);
+        assert.deepEqual(await storage.request({ operation:'tasks' }),beforeTasks);
+        assert.equal((await storage.getStorageInfo()).totalRecords,beforeCount+1);
+        // 普通和正则搜索均按名称命中，并支持资料库与分类筛选。
+        assert.equal((await search({ term:name })).rows[0].id,a.id);
+        assert.equal((await search({ term:'^仅历史记录.*zip$',regex:true })).rows[0].id,a.id);
+        assert.equal((await search({ term:name,libraryId:l1.id,category:'其他' })).total,1);
+        assert.equal((await search({ term:name,libraryId:l2.id })).total,0);
+        assert.equal((await search({ term:name,category:'视频' })).total,0);
+        assert.equal((await storage.request({ operation:'assetByPath',libraryId:l1.id,relativePath:'' })),undefined);
+        // 拒绝所有文件操作，同时保持记录可搜索且不变成文件缺失。
+        await assert.rejects(service.pathForAsset(a.id),/仅供搜索/);
+        await assert.rejects(service.relocate(a.id,categoryId,name),/仅供搜索/);
+        await assert.rejects(service.delete(a.id),/仅供搜索/);
+        await assert.rejects(service.edit(a.id,m()),/仅供搜索/);
+        assert.equal((await service.asset(a.id)).state,'active');
+        // 无效输入不消耗记录，不接受跨资料库分类或空文件名。
+        await assert.rejects(service.addRecord(l1.id,categoryId,'  '),/Windows/);
+        await assert.rejects(service.addRecord(l1.id,await cat(l2.id,'其他'),name),/分类不属于/);
+        await assert.rejects(service.addRecord(l1.id,categoryId,'../越界.zip'),/Windows/);
+        assert.equal((await storage.getStorageInfo()).totalRecords,beforeCount+1);
+        // 资料库目录离线时仍可保存名称，且不会创建替代目录。
+        const offline=l1.root+'-离线验证'; await fs.rename(l1.root,offline);
+        let offlineRecord;
+        try {
+          offlineRecord=await service.addRecord(l1.id,categoryId,'离线历史记录验证.zip');
+          assert.equal((await search({ term:offlineRecord.fileName })).rows[0].id,offlineRecord.id);
+          assert.equal(await exists(l1.root),false);
+        } finally {
+          // 恢复测试资料库，避免影响后续文件导入验证。
+          await fs.rename(offline,l1.root);
+        }
+        // 重启从同一个本地 JSONL 恢复记录，并核验没有对应文件任务。
+        await storage.close();
+        const persisted=new JsonlStore(dataPath); await persisted.load();
+        assert.equal(persisted.get('asset',a.id).storageMode,'record');
+        assert.equal(persisted.get('asset',offlineRecord.id).fileName,offlineRecord.fileName);
+        assert.equal(persisted.values('task').some(
+          // 检查历史记录是否意外创建文件任务。
+          (task) => {
+            // 纯记录的标识不应出现在任何文件任务中。
+            return task.assetId===a.id || task.assetId===offlineRecord.id;
+          }),false);
+        await persisted.close(); await storage.initialize(dataPath);
+        assert.equal((await search({ term:name })).rows[0].id,a.id);
+        // 同名真实文件仍可正常导入，名称记录不占用实际归档路径。
+        const imported=await service.importFile(l1.id,await source(name),categoryId,m());
+        assert.equal(imported.fileName,name); assert.notEqual(imported.id,a.id);
+        assert.equal((await search({ term:name })).total,2);
+        assert.equal(await fs.readFile(await service.pathForAsset(imported.id),'utf8'),'完整视频内容');
+        await service.delete(imported.id);
+        assert.equal((await search({ term:name })).rows[0].id,a.id);
+      });
     await t.test('10,000 real files in one category: import conflict and direct lookup',async () => {
       const c = await service.addCategory(l1.id,'万文件'), folder = path.join(l1.root,'万文件')
       const start = performance.now()
